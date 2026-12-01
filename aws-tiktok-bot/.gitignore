@@ -9,3 +9,4 @@ logs/progress.json
 logs/*.png
 logs/progress_*.json
 .venv/
+logs/run.lock
