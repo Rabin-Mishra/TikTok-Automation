@@ -1,8 +1,9 @@
-google-genai>=1.0.0
-elevenlabs>=1.0.0
-pillow>=10.0.0
-python-dotenv>=1.0.0
-schedule>=1.2.0
-playwright>=1.40.0
-requests>=2.31.0
-numpy>=1.24.0
+# Pinned to the versions the pipeline was tested with (pip freeze, Python 3.12).
+google-genai==2.10.0
+elevenlabs==2.54.0
+pillow==10.2.0
+python-dotenv==1.2.2
+schedule==1.2.2
+playwright==1.60.0
+requests==2.34.2
+numpy==2.4.6
