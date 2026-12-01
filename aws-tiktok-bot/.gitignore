@@ -8,3 +8,4 @@ logs/progress.json
 *.mp3
 logs/*.png
 logs/progress_*.json
+.venv/
