@@ -1,19 +1,17 @@
-# OWNER METADATA
-OWNER_NAME    = "Rabin Mishra"
-TIKTOK_HANDLE = "@......rabinnnn"
-GITHUB        = "https://github.com/Rabin-Mishra"
-PORTFOLIO     = "https://rabinmishra.com.np/"
-LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
-
 """
-Script Generator — Gemini 2.0 Flash (google-genai SDK) → structured TikTok script dict.
+Script Generator — Gemini 2.5 Flash (google-genai SDK) → structured TikTok script dict.
 Uses the NEW google-genai SDK (not the deprecated google-generativeai package).
 Handles quota errors with 60s retry and JSON parse errors with fix prompt.
 """
 
 from google import genai
-import os, json, logging, time
+import os
+import json
+import logging
+import time
 from dotenv import load_dotenv
+
+from config import OWNER_NAME, PORTFOLIO_SHORT, LINKEDIN_SHORT, GITHUB_SHORT, SERIES_LENGTH
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -26,7 +24,7 @@ class ScriptGenerationError(Exception):
 
 def generate_script(service: dict) -> dict:
     """
-    Generate a TikTok video script for an AWS service using Gemini 2.0 Flash.
+    Generate a TikTok video script for an AWS service using Gemini 2.5 Flash.
 
     Args:
         service: dict with keys name, full_name, category, description,
@@ -71,10 +69,10 @@ CAPTION RULES:
 - The caption field must contain the literal text {{DAY_NUMBER}} as a placeholder
   (do not replace it — main.py will substitute the real number at runtime)
 - Caption must end with exactly these lines:
-  👨‍💻 Rabin Mishra | Cloud & ML Engineer
-  🌐 rabinmishra.com.np
-  💼 linkedin.com/in/rabin-mishra-3782ba214/
-  🐙 github.com/Rabin-Mishra
+  👨‍💻 {OWNER_NAME} | Cloud & ML Engineer
+  🌐 {PORTFOLIO_SHORT}
+  💼 {LINKEDIN_SHORT}
+  🐙 {GITHUB_SHORT}
 
 CRITICAL OUTPUT RULES:
 - Respond with ONLY a raw JSON object
@@ -106,7 +104,7 @@ JSON STRUCTURE (return exactly this):
     "#Programming", "#LearnCloud", "#CloudEngineer", "#AWSCertified", "#TechTok",
     "#SoftwareEngineering", "#BackendDev", "#CloudArchitect", "#100DaysOfCode", "#TechEducation"
   ],
-  "caption": "🔥 {service['name']} explained in 60 seconds!\\n\\n{service['description']}\\n\\n📚 Day {{DAY_NUMBER}}/365 — AWS Services Series\\nEvery day, one new AWS service explained simply.\\n\\n👨‍💻 Rabin Mishra | Cloud & ML Engineer\\n🌐 rabinmishra.com.np\\n💼 linkedin.com/in/rabin-mishra-3782ba214/\\n🐙 github.com/Rabin-Mishra\\n\\n#AWS #CloudComputing #DevOps #{service['name'].replace(' ','')} #TechTok #LearnCloud #AWSCertified #CloudEngineer"
+  "caption": "🔥 {service['name']} explained in 60 seconds!\\n\\n{service['description']}\\n\\n📚 Day {{DAY_NUMBER}}/{SERIES_LENGTH} — AWS Services Series\\nEvery day, one new AWS service explained simply.\\n\\n👨‍💻 {OWNER_NAME} | Cloud & ML Engineer\\n🌐 {PORTFOLIO_SHORT}\\n💼 {LINKEDIN_SHORT}\\n🐙 {GITHUB_SHORT}\\n\\n#AWS #CloudComputing #DevOps #{service['name'].replace(' ','')} #TechTok #LearnCloud #AWSCertified #CloudEngineer"
 }}"""
 
     raw = ""

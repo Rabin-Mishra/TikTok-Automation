@@ -1,0 +1,14 @@
+# systemd user service: one pipeline run (create today's video and upload it).
+# Triggered daily by aws-tiktok-bot.timer. Install instructions: see README.md
+# ("Running it on a schedule"). Adjust the two paths below if you cloned the
+# repo somewhere other than ~/TikTok-Automation (quote paths that contain spaces).
+
+[Unit]
+Description=AWS TikTok Bot: create and upload today's AWS explainer video
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/TikTok-Automation/aws-tiktok-bot
+ExecStart=%h/TikTok-Automation/aws-tiktok-bot/.venv/bin/python main.py --once
+# Script + voiceover + render + TikTok processing usually take a few minutes.
+TimeoutStartSec=45min

@@ -1,17 +1,11 @@
-# OWNER METADATA
-OWNER_NAME    = "Rabin Mishra"
-TIKTOK_HANDLE = "@......rabinnnn"
-GITHUB        = "https://github.com/Rabin-Mishra"
-PORTFOLIO     = "https://rabinmishra.com.np/"
-LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
-
 """
 SRT Subtitle Generator.
 Splits script into 6-word chunks, distributes evenly across audio duration.
 Subtitles are ALL CAPS, split into 2 lines of 3 words for readability on mobile.
 """
 
-import re, logging
+import re
+import logging
 from pathlib import Path
 
 logger = logging.getLogger(__name__)

@@ -1,10 +1,3 @@
-# OWNER METADATA
-OWNER_NAME    = "Rabin Mishra"
-TIKTOK_HANDLE = "@......rabinnnn"
-GITHUB        = "https://github.com/Rabin-Mishra"
-PORTFOLIO     = "https://rabinmishra.com.np/"
-LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
-
 """
 Background Generator — creates 1080x1920 gradient PNG per AWS service category.
 Each category has a unique color scheme so viewers can visually identify content type.
@@ -14,11 +7,10 @@ import logging
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
+from config import FONT_BOLD
+
 logger = logging.getLogger(__name__)
 
-# Verified system font paths (confirmed on this Ubuntu 24.04 install)
-FONT_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
-FONT_REG  = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
 AWS_ORANGE = (255, 153, 0)
 
 # Category color schemes: (top_rgb, bottom_rgb, accent_rgb)
@@ -41,6 +33,14 @@ CATEGORY_COLORS = {
 }
 
 W, H = 1080, 1920
+
+# Layout, matching video_composer.py: key points end by y=1320, subtitles end at
+# y≈1450, credits start at y=1680, and the right-most 120 px stay free for
+# TikTok's buttons. The decorative watermark sits in the gap between the
+# subtitles and the credits so it never runs into text.
+SAFE_RIGHT   = 120
+WM_TOP       = 1475
+WM_BOTTOM    = 1650
 
 
 def generate_background(service: dict, output_path: str) -> str:
@@ -79,23 +79,32 @@ def generate_background(service: dict, output_path: str) -> str:
     for y in range(0, H, 80):
         draw.line([(0, y), (W, y)], fill=gc, width=1)
 
-    # --- Large faded watermark of service name (center, very subtle) ---
+    # --- Large faded watermark of service name (very subtle) ---
+    # Between the subtitles and the credits, centred inside the safe width.
     try:
-        wm_font  = ImageFont.truetype(FONT_BOLD, 160)
         wm_color = tuple(min(255, c + 30) for c in colors["bottom"])
-        bbox     = draw.textbbox((0, 0), service["name"], font=wm_font)
-        wm_w     = bbox[2] - bbox[0]
-        draw.text(((W - wm_w) // 2, H // 2 - 100), service["name"], font=wm_font, fill=wm_color)
+        max_w    = W - 2 * SAFE_RIGHT
+        size     = 160
+        while True:
+            wm_font = ImageFont.truetype(FONT_BOLD, size)
+            bbox    = draw.textbbox((0, 0), service["name"], font=wm_font)
+            wm_w, wm_h = bbox[2] - bbox[0], bbox[3] - bbox[1]
+            if (wm_w <= max_w and wm_h <= WM_BOTTOM - WM_TOP) or size <= 40:
+                break
+            size -= 8
+        x = (W - wm_w) // 2 - bbox[0]
+        y = WM_TOP + (WM_BOTTOM - WM_TOP - wm_h) // 2 - bbox[1]
+        draw.text((x, y), service["name"], font=wm_font, fill=wm_color)
     except Exception:
         pass  # watermark is decorative — skip if font issue
 
-    # --- Category badge (top-right pill) ---
+    # --- Category badge (top-right pill, inside the safe area) ---
     try:
         badge_font = ImageFont.truetype(FONT_BOLD, 26)
         cat_text   = service.get("category", "AWS").upper()
         bb         = draw.textbbox((0, 0), cat_text, font=badge_font)
         bw, bh     = bb[2] - bb[0] + 30, bb[3] - bb[1] + 16
-        bx, by     = W - bw - 40, 60
+        bx, by     = W - SAFE_RIGHT - 1 - bw, 60   # right edge (inclusive) at x=959
         draw.rounded_rectangle([(bx, by), (bx + bw, by + bh)], radius=10, fill=colors["accent"])
         draw.text((bx + 15, by + 8), cat_text, font=badge_font, fill=(0, 0, 0))
     except Exception:

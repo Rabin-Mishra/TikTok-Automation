@@ -1,0 +1,13 @@
+# systemd user timer: runs aws-tiktok-bot.service every day at 09:00 local time.
+# Persistent=true runs a missed job once at the next boot/login instead of skipping the day.
+
+[Unit]
+Description=Daily AWS TikTok Bot run at 09:00
+
+[Timer]
+OnCalendar=*-*-* 09:00:00
+Persistent=true
+Unit=aws-tiktok-bot.service
+
+[Install]
+WantedBy=timers.target

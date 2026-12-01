@@ -1,25 +1,39 @@
-# OWNER METADATA
-OWNER_NAME    = "Rabin Mishra"
-TIKTOK_HANDLE = "@......rabinnnn"
-GITHUB        = "https://github.com/Rabin-Mishra"
-PORTFOLIO     = "https://rabinmishra.com.np/"
-LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
-
 """
 AWS TikTok Bot — Daily Orchestrator
 Generates one AWS service video per day and uploads to TikTok @......rabinnnn
 
-Schedule: runs daily at 09:00 local time (Asia/Kathmandu = Nepal)
+Run modes:
+  python3 main.py            # same as --once: run the pipeline one time and exit
+  python3 main.py --once     # for a systemd timer or cron (no duplicate posts on restart)
+  python3 main.py --daemon   # run now, then keep running and repeat daily at UPLOAD_TIME
+
 Creator: Rabin Mishra | rabinmishra.com.np | github.com/Rabin-Mishra
 """
 
-import os, logging, asyncio
+import os
+import sys
+import logging
+import asyncio
+import argparse
 from datetime import datetime
 from pathlib import Path
 from logging.handlers import RotatingFileHandler
 
-import schedule, time
+import time
+
+import schedule
 from dotenv import load_dotenv
+
+from config import OWNER_NAME, TIKTOK_HANDLE, PORTFOLIO_SHORT, SERIES_LENGTH
+from services import (
+    tracker,
+    script_generator,
+    voiceover,
+    subtitle_generator,
+    background_generator,
+    video_composer,
+    uploader,
+)
 
 load_dotenv()
 
@@ -32,40 +46,29 @@ _console.setFormatter(logging.Formatter("[%(levelname)s] %(message)s"))
 logging.basicConfig(level=logging.INFO, handlers=[_handler, _console])
 logger = logging.getLogger("main")
 
-# ---- Import all pipeline modules ----
-from services import (
-    tracker,
-    script_generator,
-    voiceover,
-    subtitle_generator,
-    background_generator,
-    video_composer,
-    uploader,
-)
 
 
-def run_daily_pipeline():
+def run_daily_pipeline() -> bool:
     """
     Full pipeline: tracker → script → audio → subtitles → background → video → upload.
     Each step is independently logged.
     On failure: error is logged, service is marked failed, bot continues next day.
+    Returns True if the video was created, False if any step raised.
     """
     logger.info("=" * 60)
     logger.info(f"PIPELINE START: {datetime.now().isoformat()}")
 
     # ---- Determine today's service ----
     tracker.initialize_tracker()
+    # get_next_service() archives the progress file and restarts the series
+    # by itself once every service has been covered.
     service = tracker.get_next_service()
-    if not service:
-        logger.info("All 365 services done! Restarting series from day 1...")
-        tracker.initialize_tracker()
-        service = tracker.get_next_service()
 
     day          = tracker.get_day_number()
     service_name = service["name"]
     date_str     = datetime.now().strftime("%Y%m%d")
 
-    logger.info(f"Day {day}/365 | Service: {service_name} | Category: {service.get('category','')}")
+    logger.info(f"Day {day}/{SERIES_LENGTH} | Service: {service_name} | Category: {service.get('category','')}")
 
     # ---- File paths for this run ----
     # Ensure folders exist
@@ -116,20 +119,20 @@ def run_daily_pipeline():
         Path(caption_path).write_text(caption_final, encoding="utf-8")
 
         # STEP 6: Upload to TikTok
-        logger.info("Uploading to TikTok @......rabinnnn...")
+        logger.info(f"Uploading to TikTok {TIKTOK_HANDLE}...")
         upload_success = asyncio.run(uploader.upload_to_tiktok(video_path, caption_final))
 
         if not upload_success:
             logger.warning("Auto-upload failed — showing manual upload instructions...")
             uploader.save_locally(video_path, caption_final, service_name)
 
-        # Mark complete in tracker
-        tracker.mark_completed(service_name, video_path)
+        # Mark the video as created; record whether TikTok confirmed the upload
+        tracker.mark_completed(service_name, video_path, uploaded=upload_success)
 
         stats = tracker.get_stats()
 
         print("\n" + "=" * 60)
-        print(f"✅  DAY {day}/365 COMPLETE!")
+        print(f"✅  DAY {day}/{SERIES_LENGTH} COMPLETE!")
         print(f"📦  Service:   {service['full_name']}")
         print(f"🎬  Video:     {video_path}")
         print(f"⏱   Duration:  {duration:.1f}s")
@@ -140,35 +143,58 @@ def run_daily_pipeline():
         print("=" * 60 + "\n")
 
         logger.info(f"PIPELINE SUCCESS: Day {day} | {service_name} | {duration:.1f}s")
+        return True
 
     except Exception as e:
         logger.error(f"PIPELINE FAILED for {service_name}: {e}", exc_info=True)
         tracker.mark_failed(service_name, str(e))
         print(f"\n❌ Pipeline failed for {service_name}.")
         print(f"   Error: {e}")
-        print(f"   Full details: logs/pipeline.log\n")
+        print("   Full details: logs/pipeline.log\n")
+        return False
 
 
-if __name__ == "__main__":
+def parse_args(argv=None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="AWS TikTok Bot — daily AWS explainer videos")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true",
+                      help="run the pipeline one time and exit (default; use with a systemd timer or cron)")
+    mode.add_argument("--daemon", action="store_true",
+                      help="run now, then stay running and repeat daily at UPLOAD_TIME")
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
     tracker.initialize_tracker()
     stats = tracker.get_stats()
+    upload_time = os.getenv("UPLOAD_TIME", "09:00")
 
     print("\n🚀 AWS TikTok Bot")
-    print(f"👤 Creator:   Rabin Mishra | @......rabinnnn")
-    print(f"🌐 Portfolio: rabinmishra.com.np")
-    print(f"📅 Schedule:  Daily at {os.getenv('UPLOAD_TIME','09:00')} (Nepal time)")
+    print(f"👤 Creator:   {OWNER_NAME} | {TIKTOK_HANDLE}")
+    print(f"🌐 Portfolio: {PORTFOLIO_SHORT}")
+    if args.daemon:
+        print(f"📅 Schedule:  Daily at {upload_time} (local time)")
+    else:
+        print("📅 Mode:      single run (--once)")
     print(f"📊 Progress:  {stats['done']}/{stats['total']} services ({stats['completion_percentage']}%)")
     print(f"🔥 Streak:    {stats['streak']} days")
     print(f"🏁 Est. done: {stats['estimated_finish_date']}")
 
     print("\n▶️  Running pipeline now...\n")
-    run_daily_pipeline()
+    ok = run_daily_pipeline()
 
-    # Schedule daily runs
-    upload_time = os.getenv("UPLOAD_TIME", "09:00")
+    if not args.daemon:
+        return 0 if ok else 1
+
+    # Daemon mode: schedule daily runs and keep the process alive
     schedule.every().day.at(upload_time).do(run_daily_pipeline)
     logger.info(f"Scheduler active — next run at {upload_time} daily")
 
     while True:
         schedule.run_pending()
         time.sleep(60)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

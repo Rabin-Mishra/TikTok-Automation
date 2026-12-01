@@ -1,10 +1,3 @@
-# OWNER METADATA
-OWNER_NAME    = "Rabin Mishra"
-TIKTOK_HANDLE = "@......rabinnnn"
-GITHUB        = "https://github.com/Rabin-Mishra"
-PORTFOLIO     = "https://rabinmishra.com.np/"
-LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
-
 """
 TikTok Auto-Uploader — Playwright browser automation via sessionid cookie.
 No official API required. Session cookie persists ~60 days.
@@ -15,16 +8,57 @@ On any failure: screenshot is saved to logs/ and function returns False graceful
 Caller (main.py) always falls back to manual upload instructions if this returns False.
 """
 
-import os, asyncio, logging
+import os
+import asyncio
+import logging
 from pathlib import Path
 from datetime import datetime
 from dotenv import load_dotenv
+
+from config import TIKTOK_PROFILE_URL
 
 load_dotenv()
 logger = logging.getLogger(__name__)
 
 TIKTOK_UPLOAD_URL = "https://www.tiktok.com/tiktokstudio/upload"
-TIKTOK_PROFILE    = "https://www.tiktok.com/@......rabinnnn"
+TIKTOK_PROFILE    = TIKTOK_PROFILE_URL
+
+
+def caption_has_filename_prefix(caption_text: str | None, video_path: str) -> bool:
+    """
+    True if the caption field still starts with the video's file name.
+
+    TikTok pre-fills the caption with the uploaded file name (without extension),
+    so a caption that starts with it was not cleared before typing.
+    """
+    stem = Path(video_path).stem
+    return bool(stem) and (caption_text or "").lstrip().startswith(stem)
+
+
+async def _editor_text(page) -> str | None:
+    """Text of the focused contenteditable (the caption editor after a click), else None."""
+    return await page.evaluate(
+        "() => { const e = document.activeElement;"
+        " return e && e.isContentEditable ? e.innerText : null; }"
+    )
+
+
+async def _clear_and_fill(page, elem, text: str) -> str | None:
+    """
+    Click the caption editor, delete everything in it, insert `text`.
+    Returns the editor's text afterwards (None if nothing editable got focus).
+    """
+    await elem.click()
+    await asyncio.sleep(0.5)
+    for _ in range(3):  # DraftJS sometimes needs more than one pass
+        await page.keyboard.press("Control+a")
+        await page.keyboard.press("Backspace")
+        await asyncio.sleep(0.3)
+        if not ((await _editor_text(page)) or "").strip():
+            break
+    await page.keyboard.insert_text(text)
+    await asyncio.sleep(1)
+    return await _editor_text(page)
 
 
 def save_locally(video_path: str, caption: str, service_name: str) -> dict:
@@ -48,11 +82,11 @@ def save_locally(video_path: str, caption: str, service_name: str) -> dict:
 
     print("\n" + "=" * 60)
     print("📱 MANUAL UPLOAD INSTRUCTIONS")
-    print(f"   1. Open: https://www.tiktok.com/@......rabinnnn")
-    print(f"   2. Click Upload")
+    print(f"   1. Open: {TIKTOK_PROFILE}")
+    print("   2. Click Upload")
     print(f"   3. Select file: {video_path}")
     print(f"   4. Paste caption from: {caption_path}")
-    print(f"   5. Click Post")
+    print("   5. Click Post")
     print("=" * 60 + "\n")
 
     return {"video": video_path, "caption_file": caption_path, "status": "ready_for_manual_upload"}
@@ -203,6 +237,9 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
             await _dismiss_popups()
 
             # ---- STEP 4: Fill in caption ----
+            # TikTok pre-fills the caption with the file name (e.g. "20260625_Lightsail").
+            # Clear the field first, insert the caption, then check the result so the
+            # post never goes out as "20260625_LightsailAWS Lightsail...".
             logger.info("Filling caption...")
             caption_selectors = [
                 '[data-text="true"]',
@@ -211,26 +248,30 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
                 'div.DraftEditor-editorContainer [contenteditable]',
                 'div[class*="caption"] [contenteditable]',
             ]
+            cap_truncated = caption[:2200]
+
             caption_filled = False
             for sel in caption_selectors:
                 try:
                     elem = await page.wait_for_selector(sel, timeout=5000)
-                    cap_truncated = caption[:2200]
-                    try:
-                        await elem.fill(cap_truncated)
-                        caption_filled = True
-                        logger.info(f"Caption filled via fill() ({len(cap_truncated)} chars)")
-                        break
-                    except Exception as fe:
-                        logger.warning(f"Failed to fill caption via fill() on {sel}: {fe}. Retrying click-and-type...")
-                        await elem.click()
-                        await asyncio.sleep(0.5)
-                        await page.keyboard.press("Control+a")
-                        await asyncio.sleep(0.3)
-                        await page.keyboard.type(cap_truncated, delay=8)
-                        caption_filled = True
-                        logger.info(f"Caption filled via keyboard typing ({len(cap_truncated)} chars)")
-                        break
+                    text = await _clear_and_fill(page, elem, cap_truncated)
+                    if not (text or "").strip():
+                        logger.warning(f"Selector {sel}: caption field empty after filling")
+                        continue
+                    if caption_has_filename_prefix(text, video_path):
+                        logger.warning("Caption still starts with the file name — clearing again...")
+                        text = await _clear_and_fill(page, elem, cap_truncated)
+                    if caption_has_filename_prefix(text, video_path):
+                        ss = _screenshot("caption_prefixed")
+                        await page.screenshot(path=ss)
+                        logger.error(
+                            "Caption field still starts with the file name; not posting. "
+                            f"Screenshot: {ss}"
+                        )
+                        return False
+                    caption_filled = True
+                    logger.info(f"Caption filled ({len(cap_truncated)} chars) via {sel}")
+                    break
                 except Exception as e:
                     logger.warning(f"Selector {sel} failed: {e}")
                     continue
@@ -246,7 +287,7 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
             # TikTok runs a content check (copyright + guidelines) after upload.
             # The Post button is disabled while the check runs. We must wait for
             # "Checking in progress" to disappear before clicking Post.
-            logger.info("Waiting for TikTok content check to complete (up to 10 min)...")
+            logger.info("Waiting for TikTok content check to complete (up to 5 min)...")
             for _ in range(150):  # up to 5 minutes (150 * 2s)
                 try:
                     checking_count = await page.locator('text="Checking in progress"').count()
@@ -378,15 +419,20 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
                     break
                 await asyncio.sleep(2)
 
-            if not confirmed:
-                logger.warning("Could not verify upload success screen. Waiting 10s anyway...")
-                await asyncio.sleep(10)
-
-            ss = _screenshot("upload_success")
-            await page.screenshot(path=ss)
-            logger.info(f"Upload screenshot: {ss}")
-            logger.info("TikTok upload completed successfully!")
-            return True
+            if confirmed:
+                ss = _screenshot("upload_success")
+                await page.screenshot(path=ss)
+                logger.info(f"Upload screenshot: {ss}")
+                logger.info("TikTok upload confirmed.")
+            else:
+                # No confirmation text and no redirect: the post may be stuck
+                # behind a dialog or saved as a draft. Do not report success.
+                ss = _screenshot("upload_unconfirmed")
+                await page.screenshot(path=ss)
+                logger.warning(
+                    f"Could not confirm that TikTok published the video. Screenshot: {ss}"
+                )
+            return confirmed
 
         except Exception as e:
             logger.error(f"TikTok upload error: {e}")

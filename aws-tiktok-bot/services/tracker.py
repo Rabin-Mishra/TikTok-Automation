@@ -1,18 +1,17 @@
-# OWNER METADATA
-OWNER_NAME    = "Rabin Mishra"
-TIKTOK_HANDLE = "@......rabinnnn"
-GITHUB        = "https://github.com/Rabin-Mishra"
-PORTFOLIO     = "https://rabinmishra.com.np/"
-LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
-
 """
-Progress Tracker — JSON state manager for the 365-day series.
+Progress Tracker — JSON state manager for the daily series
+(one day per catalogue entry, SERIES_LENGTH days in total).
 Uses atomic writes and file locking to prevent corruption on repeated runs.
+When every service is done, the progress file is archived and the series restarts.
 """
 
-import json, fcntl, logging
+import json
+import fcntl
+import logging
 from pathlib import Path
 from datetime import datetime, timedelta
+
+from config import SERIES_LENGTH
 
 logger = logging.getLogger(__name__)
 PROGRESS_FILE = Path("logs/progress.json")
@@ -53,7 +52,7 @@ def initialize_tracker() -> None:
         try:
             existing = _read_progress()
             if existing.get("total_services", 0) > 0:
-                logger.info(f"Tracker already initialized. Day {existing.get('current_day',1)}/365")
+                logger.info(f"Tracker already initialized. Day {existing.get('current_day',1)}/{SERIES_LENGTH}")
                 return
         except Exception:
             pass
@@ -74,10 +73,29 @@ def initialize_tracker() -> None:
     logger.info(f"Tracker initialized with {len(AWS_SERVICES)} services")
 
 
-def get_next_service() -> dict | None:
+def _archive_and_reset() -> Path:
+    """
+    Archive the finished progress file as logs/progress_<YYYYMMDD>.json
+    (with a numeric suffix if that name is taken) and start a new series.
+    Returns the archive path.
+    """
+    date_str = datetime.now().strftime("%Y%m%d")
+    archive = PROGRESS_FILE.with_name(f"progress_{date_str}.json")
+    n = 2
+    while archive.exists():
+        archive = PROGRESS_FILE.with_name(f"progress_{date_str}_{n}.json")
+        n += 1
+    PROGRESS_FILE.rename(archive)
+    logger.info(f"Series complete. Archived progress to {archive}; restarting from day 1")
+    initialize_tracker()
+    return archive
+
+
+def get_next_service() -> dict:
     """
     Return the next AWS service not yet in the completed list.
-    Returns None if all 365 are done.
+    If every service is done, archive the progress file, restart the series
+    and return the first service.
     """
     from services.aws_services_list import AWS_SERVICES
     data = _read_progress()
@@ -85,27 +103,35 @@ def get_next_service() -> dict | None:
     for service in AWS_SERVICES:
         if service["name"] not in completed_names:
             return service
-    logger.info("All 365 AWS services covered!")
-    return None
+    logger.info(f"All {SERIES_LENGTH} AWS services covered!")
+    _archive_and_reset()
+    return AWS_SERVICES[0]
 
 
-def mark_completed(service_name: str, video_path: str) -> None:
+def mark_completed(service_name: str, video_path: str, uploaded: bool = False) -> None:
     """
-    Mark a service as successfully processed.
-    Increments current_day and updates streak.
+    Mark a service's video as created.
+    Increments current_day and updates streak. `uploaded` records whether TikTok
+    confirmed the upload; only confirmed uploads count towards total_uploaded.
     """
     data = _read_progress()
     data["completed"].append({
         "name": service_name,
         "video_path": video_path,
+        "uploaded": bool(uploaded),
         "completed_at": datetime.now().isoformat()
     })
     data["current_day"] = len(data["completed"]) + 1
     data["last_run"] = datetime.now().isoformat()
     data["stats"]["total_videos_created"] += 1
+    if uploaded:
+        data["stats"]["total_uploaded"] += 1
     data["stats"]["streak"] += 1
     _write_progress(data)
-    logger.info(f"Marked complete: {service_name} | Day {data['current_day']-1}/365")
+    logger.info(
+        f"Marked complete: {service_name} | Day {data['current_day']-1}/{SERIES_LENGTH} | "
+        f"uploaded={bool(uploaded)}"
+    )
 
 
 def mark_failed(service_name: str, error: str) -> None:
@@ -125,7 +151,7 @@ def mark_failed(service_name: str, error: str) -> None:
 
 
 def get_day_number() -> int:
-    """Return current day number (1-365)."""
+    """Return current day number (1..SERIES_LENGTH)."""
     return _read_progress().get("current_day", 1)
 
 

@@ -1,16 +1,12 @@
-# OWNER METADATA
-OWNER_NAME    = "Rabin Mishra"
-TIKTOK_HANDLE = "@......rabinnnn"
-GITHUB        = "https://github.com/Rabin-Mishra"
-PORTFOLIO     = "https://rabinmishra.com.np/"
-LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
-
 """
 Voiceover Generator — ElevenLabs TTS (Adam voice) → MP3.
 Returns (file_path, duration_in_seconds).
 """
 
-import os, subprocess, json, logging
+import os
+import subprocess
+import json
+import logging
 from pathlib import Path
 from dotenv import load_dotenv
 from elevenlabs.client import ElevenLabs
