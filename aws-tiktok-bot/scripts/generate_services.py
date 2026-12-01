@@ -1,5 +1,6 @@
 # Generate services/aws_services_list.py programmatically to handle the scale and avoid token limits.
-import os
+# Usage (from aws-tiktok-bot/): python3 scripts/generate_services.py
+from pathlib import Path
 
 services = [
     # COMPUTE (30)
@@ -1532,7 +1533,7 @@ services = [
 ]
 
 # Write to aws_services_list.py
-out_path = "/home/rabin/Documents/TikTok Automation/aws-tiktok-bot/services/aws_services_list.py"
+out_path = Path(__file__).resolve().parent.parent / "services" / "aws_services_list.py"
 
 # Build content
 content_lines = [

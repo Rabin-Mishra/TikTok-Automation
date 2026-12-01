@@ -1,3 +1,5 @@
+Phase-by-phase prompts used to build this project with AI-assisted development.
+
 phase 0
 You are a senior ML engineer. I am building a fully automated TikTok video pipeline 
 that creates one AWS educational video per day.
