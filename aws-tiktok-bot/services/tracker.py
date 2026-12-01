@@ -68,7 +68,7 @@ def initialize_tracker() -> None:
         try:
             existing = _read_progress()
             if existing.get("total_services", 0) > 0:
-                logger.info(f"Tracker already initialized. Day {existing.get('current_day',1)}/{SERIES_LENGTH}")
+                logger.info(f"Tracker already initialized. Day {existing.get('current_day', 1) + existing.get('day_offset', 0)}/{SERIES_LENGTH}")
                 return
         except Exception:
             pass
