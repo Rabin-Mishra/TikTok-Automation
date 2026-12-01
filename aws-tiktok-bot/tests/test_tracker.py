@@ -43,12 +43,12 @@ def test_only_confirmed_uploads_count(progress_file):
     assert data["stats"]["total_uploaded"] == 1
 
 
-def test_failure_keeps_day_and_resets_streak(progress_file):
-    tracker.mark_completed("EC2", "a.mp4")
+def test_failure_keeps_day_and_streak(progress_file):
+    tracker.mark_completed("EC2", "a.mp4", uploaded=True)
     tracker.mark_failed("Lambda", "boom" * 200)
     data = json.loads(progress_file.read_text())
     assert data["current_day"] == 2
-    assert data["stats"]["streak"] == 0
+    assert data["stats"]["streak"] == 1  # a later attempt the same day can still publish
     assert len(data["failed"][0]["error"]) == 500
     assert tracker.get_next_service()["name"] == "Lambda"  # retried next run
 
