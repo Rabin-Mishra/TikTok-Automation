@@ -14,7 +14,9 @@ from pathlib import Path
 
 from PIL import ImageFont
 
-from config import FONT_BOLD, FONT_REG, OWNER_NAME, PORTFOLIO_SHORT, GITHUB_SHORT, LINKEDIN_SHORT
+from config import (
+    FONT_BOLD, FONT_REG, OWNER_NAME, PORTFOLIO_SHORT, GITHUB_SHORT, LINKEDIN_SHORT, SERIES_LENGTH,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +138,7 @@ def compose_video(
         subtitle_path:   Path to .srt file
         background_path: Path to 1080x1920 background PNG
         output_path:     Where to save the final MP4
-        day_number:      Day number in the 365-day series
+        day_number:      Day number in the series (1..SERIES_LENGTH)
     Returns:
         output_path (str)
     Raises:
@@ -154,7 +156,7 @@ def compose_video(
     full_size = _fit_font_size(service["full_name"], FONT_REG, 32, TITLE_MAX_W)
     svc_cat   = _ffmpeg_escape(service.get("category", "AWS"))
     kp_raw    = script_data.get("key_points", [])
-    day_str   = _ffmpeg_escape(f"Day {day_number}/365")
+    day_str   = _ffmpeg_escape(f"Day {day_number}/{SERIES_LENGTH}")
 
     # Subtitle path must be absolute; escape colons and spaces for FFmpeg on Linux
     sub_abs = str(Path(subtitle_path).resolve())

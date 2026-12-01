@@ -8,7 +8,7 @@ from google import genai
 import os, json, logging, time
 from dotenv import load_dotenv
 
-from config import OWNER_NAME, PORTFOLIO_SHORT, LINKEDIN_SHORT, GITHUB_SHORT
+from config import OWNER_NAME, PORTFOLIO_SHORT, LINKEDIN_SHORT, GITHUB_SHORT, SERIES_LENGTH
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -101,7 +101,7 @@ JSON STRUCTURE (return exactly this):
     "#Programming", "#LearnCloud", "#CloudEngineer", "#AWSCertified", "#TechTok",
     "#SoftwareEngineering", "#BackendDev", "#CloudArchitect", "#100DaysOfCode", "#TechEducation"
   ],
-  "caption": "🔥 {service['name']} explained in 60 seconds!\\n\\n{service['description']}\\n\\n📚 Day {{DAY_NUMBER}}/365 — AWS Services Series\\nEvery day, one new AWS service explained simply.\\n\\n👨‍💻 {OWNER_NAME} | Cloud & ML Engineer\\n🌐 {PORTFOLIO_SHORT}\\n💼 {LINKEDIN_SHORT}\\n🐙 {GITHUB_SHORT}\\n\\n#AWS #CloudComputing #DevOps #{service['name'].replace(' ','')} #TechTok #LearnCloud #AWSCertified #CloudEngineer"
+  "caption": "🔥 {service['name']} explained in 60 seconds!\\n\\n{service['description']}\\n\\n📚 Day {{DAY_NUMBER}}/{SERIES_LENGTH} — AWS Services Series\\nEvery day, one new AWS service explained simply.\\n\\n👨‍💻 {OWNER_NAME} | Cloud & ML Engineer\\n🌐 {PORTFOLIO_SHORT}\\n💼 {LINKEDIN_SHORT}\\n🐙 {GITHUB_SHORT}\\n\\n#AWS #CloudComputing #DevOps #{service['name'].replace(' ','')} #TechTok #LearnCloud #AWSCertified #CloudEngineer"
 }}"""
 
     raw = ""

@@ -14,7 +14,7 @@ from logging.handlers import RotatingFileHandler
 import schedule, time
 from dotenv import load_dotenv
 
-from config import OWNER_NAME, TIKTOK_HANDLE, PORTFOLIO_SHORT
+from config import OWNER_NAME, TIKTOK_HANDLE, PORTFOLIO_SHORT, SERIES_LENGTH
 
 load_dotenv()
 
@@ -50,17 +50,15 @@ def run_daily_pipeline():
 
     # ---- Determine today's service ----
     tracker.initialize_tracker()
+    # get_next_service() archives the progress file and restarts the series
+    # by itself once every service has been covered.
     service = tracker.get_next_service()
-    if not service:
-        logger.info("All 365 services done! Restarting series from day 1...")
-        tracker.initialize_tracker()
-        service = tracker.get_next_service()
 
     day          = tracker.get_day_number()
     service_name = service["name"]
     date_str     = datetime.now().strftime("%Y%m%d")
 
-    logger.info(f"Day {day}/365 | Service: {service_name} | Category: {service.get('category','')}")
+    logger.info(f"Day {day}/{SERIES_LENGTH} | Service: {service_name} | Category: {service.get('category','')}")
 
     # ---- File paths for this run ----
     # Ensure folders exist
@@ -118,13 +116,13 @@ def run_daily_pipeline():
             logger.warning("Auto-upload failed — showing manual upload instructions...")
             uploader.save_locally(video_path, caption_final, service_name)
 
-        # Mark complete in tracker
-        tracker.mark_completed(service_name, video_path)
+        # Mark the video as created; record whether TikTok confirmed the upload
+        tracker.mark_completed(service_name, video_path, uploaded=upload_success)
 
         stats = tracker.get_stats()
 
         print("\n" + "=" * 60)
-        print(f"✅  DAY {day}/365 COMPLETE!")
+        print(f"✅  DAY {day}/{SERIES_LENGTH} COMPLETE!")
         print(f"📦  Service:   {service['full_name']}")
         print(f"🎬  Video:     {video_path}")
         print(f"⏱   Duration:  {duration:.1f}s")

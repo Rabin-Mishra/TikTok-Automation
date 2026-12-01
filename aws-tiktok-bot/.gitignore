@@ -7,3 +7,4 @@ logs/progress.json
 *.mp4
 *.mp3
 logs/*.png
+logs/progress_*.json
