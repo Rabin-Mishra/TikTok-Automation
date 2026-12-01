@@ -1,12 +1,17 @@
-# systemd user timer: runs aws-tiktok-bot.service every day at 09:00 local time.
-# Persistent=true runs a missed job once at the next boot/login instead of skipping the day.
+# systemd user timer: three attempts a day. The first one that succeeds publishes;
+# the others find "already posted today" and exit without calling any API, or retry
+# only the upload if the morning video was created but not published.
+# Persistent=true runs a missed attempt once when the machine is next on.
 
 [Unit]
-Description=Daily AWS TikTok Bot run at 09:00
+Description=AWS TikTok Bot attempts at 09:00, 13:00 and 19:00
 
 [Timer]
 OnCalendar=*-*-* 09:00:00
+OnCalendar=*-*-* 13:00:00
+OnCalendar=*-*-* 19:00:00
 Persistent=true
+RandomizedDelaySec=5min
 Unit=aws-tiktok-bot.service
 
 [Install]

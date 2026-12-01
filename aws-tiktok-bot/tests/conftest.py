@@ -11,6 +11,12 @@ def _run_from_project_root(monkeypatch):
     monkeypatch.chdir(ROOT)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_notifications(monkeypatch):
+    # config.py loads .env, which may hold a real NTFY_TOPIC; tests must never send.
+    monkeypatch.delenv("NTFY_TOPIC", raising=False)
+
+
 @pytest.fixture
 def sample_service():
     return {

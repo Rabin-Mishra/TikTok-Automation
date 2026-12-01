@@ -4,8 +4,12 @@ No official API required. Session cookie persists ~60 days.
 
 IMPORTANT: TikTok changes CSS selectors frequently.
 Every selector interaction is wrapped in try/except with multiple fallback selectors.
-On any failure: screenshot is saved to logs/ and function returns False gracefully.
-Caller (main.py) always falls back to manual upload instructions if this returns False.
+On any failure: screenshot is saved to logs/ and the upload reports a non-published status.
+
+upload_with_status() returns one of the UPLOAD_* status strings below; upload_to_tiktok()
+is the boolean wrapper (True only when TikTok confirmed the post). If the browser or page
+crashes before Post was clicked, the whole upload is retried once with a fresh browser.
+Browser mode comes from config (TIKTOK_HEADLESS, TIKTOK_BROWSER_CHANNEL).
 """
 
 import os
@@ -15,6 +19,7 @@ from pathlib import Path
 from datetime import datetime
 from dotenv import load_dotenv
 
+import config
 from config import TIKTOK_PROFILE_URL
 
 load_dotenv()
@@ -22,6 +27,36 @@ logger = logging.getLogger(__name__)
 
 TIKTOK_UPLOAD_URL = "https://www.tiktok.com/tiktokstudio/upload"
 TIKTOK_PROFILE    = TIKTOK_PROFILE_URL
+
+# Upload outcomes
+UPLOAD_PUBLISHED       = "published"        # TikTok confirmed the post
+UPLOAD_FAILED          = "failed"           # nothing was posted (or could not be)
+UPLOAD_UNCONFIRMED     = "unconfirmed"      # Post was clicked but TikTok did not confirm
+UPLOAD_SESSION_EXPIRED = "session_expired"  # redirected to login: refresh TIKTOK_SESSION_ID
+_UPLOAD_CRASHED        = "crashed"          # internal: browser/page crashed before Post
+
+CRASH_MARKERS = (
+    "target crashed",
+    "browser closed",
+    "target page, context or browser has been closed",
+    "browser has been closed",
+    "browser has disconnected",
+)
+
+
+def is_crash_error(err) -> bool:
+    """True if a Playwright error message means the browser or page died."""
+    text = str(err).lower()
+    return any(marker in text for marker in CRASH_MARKERS)
+
+
+def clean_session_id(raw: str | None) -> str:
+    """Strip quotes and a pasted 'sessionid=' / 'sessionid:' prefix."""
+    session_id = (raw or "").strip()
+    for prefix in ("sessionid=", "sessionid:"):
+        if session_id.startswith(prefix):
+            session_id = session_id[len(prefix):]
+    return session_id.strip('\'"')
 
 
 def caption_has_filename_prefix(caption_text: str | None, video_path: str) -> bool:
@@ -61,7 +96,8 @@ async def _clear_and_fill(page, elem, text: str) -> str | None:
     return await _editor_text(page)
 
 
-def save_locally(video_path: str, caption: str, service_name: str) -> dict:
+def save_locally(video_path: str, caption: str, service_name: str,
+                 caption_path: str | None = None) -> dict:
     """
     Save caption file locally and print manual upload instructions.
     Used as fallback when auto-upload fails or is not configured.
@@ -70,11 +106,13 @@ def save_locally(video_path: str, caption: str, service_name: str) -> dict:
         video_path:   Path to the final MP4
         caption:      Full TikTok caption string
         service_name: Short AWS service name for filename
+        caption_path: Existing caption file to (re)write; default is a new dated file
     Returns:
         dict with video, caption_file, status keys
     """
-    date_str     = datetime.now().strftime("%Y%m%d")
-    caption_path = str(Path(video_path).parent / f"{date_str}_{service_name}_caption.txt")
+    if not caption_path:
+        date_str     = datetime.now().strftime("%Y%m%d")
+        caption_path = str(Path(video_path).parent / f"{date_str}_{service_name}_caption.txt")
     Path(caption_path).write_text(caption, encoding="utf-8")
 
     logger.info(f"Video ready: {video_path}")
@@ -93,39 +131,70 @@ def save_locally(video_path: str, caption: str, service_name: str) -> dict:
 
 
 async def upload_to_tiktok(video_path: str, caption: str) -> bool:
+    """True only if TikTok confirmed the post (see upload_with_status)."""
+    return await upload_with_status(video_path, caption) == UPLOAD_PUBLISHED
+
+
+async def upload_with_status(video_path: str, caption: str) -> str:
     """
-    Auto-upload video to TikTok using Playwright and sessionid cookie.
+    Auto-upload video to TikTok using Playwright and the sessionid cookie.
 
     Args:
-        video_path: Absolute path to final MP4 file
+        video_path: Path to final MP4 file
         caption:    Full caption string (max 2200 chars for TikTok)
     Returns:
-        True if upload confirmed, False if any step failed
+        UPLOAD_PUBLISHED, UPLOAD_FAILED, UPLOAD_UNCONFIRMED or UPLOAD_SESSION_EXPIRED.
+        A browser/page crash before Post was clicked is retried once with a fresh browser.
     """
-    session_id = os.getenv("TIKTOK_SESSION_ID")
-    if session_id:
-        # Clean prefix and quotes if copy-pasted raw from developer tools
-        session_id = session_id.strip()
-        if session_id.startswith("sessionid="):
-            session_id = session_id[len("sessionid="):]
-        elif session_id.startswith("sessionid:"):
-            session_id = session_id[len("sessionid:"):]
-        session_id = session_id.strip('\'"')
-
+    session_id = clean_session_id(os.getenv("TIKTOK_SESSION_ID"))
     if not session_id:
         logger.error(
             "TIKTOK_SESSION_ID not in .env. "
             "Get it: Firefox → F12 → Storage → Cookies → tiktok.com → sessionid → Value"
         )
-        return False
+        return UPLOAD_FAILED
 
+    for attempt in (1, 2):
+        status = await _upload_once(video_path, caption, session_id)
+        if status != _UPLOAD_CRASHED:
+            return status
+        if attempt == 1:
+            logger.warning("Browser crashed before posting — retrying the upload once with a fresh browser...")
+            await asyncio.sleep(5)
+    logger.error("Browser crashed again on the retry; giving up for this run")
+    return UPLOAD_FAILED
+
+
+async def _upload_once(video_path: str, caption: str, session_id: str) -> str:
+    """One upload attempt in its own browser. Returns an UPLOAD_* status or _UPLOAD_CRASHED."""
     from playwright.async_api import async_playwright
 
+    # crashed: page/browser died; post_clicked: never retry after this (could double-post)
+    state = {"crashed": False, "post_clicked": False}
+
+    def _result(status: str) -> str:
+        """Map a non-success status to 'crashed' if the browser died before Post was clicked."""
+        if status in (UPLOAD_PUBLISHED, UPLOAD_SESSION_EXPIRED):
+            return status
+        if state["post_clicked"]:
+            return UPLOAD_UNCONFIRMED
+        return _UPLOAD_CRASHED if state["crashed"] else status
+
     async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=False,  # Run headless for daily automation runs
-            args=["--no-sandbox", "--disable-dev-shm-usage"]
+        logger.info(
+            f"Launching browser (headless={config.TIKTOK_HEADLESS}, "
+            f"channel={config.TIKTOK_BROWSER_CHANNEL or 'playwright-chromium'})"
         )
+        try:
+            browser = await p.chromium.launch(
+                headless=config.TIKTOK_HEADLESS,
+                channel=config.TIKTOK_BROWSER_CHANNEL,
+                args=["--no-sandbox", "--disable-dev-shm-usage"]
+            )
+        except Exception as e:
+            logger.error(f"Could not launch the browser: {e}")
+            return _UPLOAD_CRASHED if is_crash_error(e) else UPLOAD_FAILED
+        browser.on("disconnected", lambda *_: state.update(crashed=True))
         context = await browser.new_context(
             viewport={"width": 1280, "height": 800},
             user_agent=(
@@ -144,6 +213,17 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
         }])
 
         page = await context.new_page()
+        page.on("crash", lambda *_: state.update(crashed=True))
+
+        async def _save_screenshot(label: str) -> str | None:
+            """Screenshot that never raises (the page may have crashed)."""
+            path = _screenshot(label)
+            try:
+                await page.screenshot(path=path)
+                return path
+            except Exception as se:
+                logger.debug(f"Screenshot {label} failed: {se}")
+                return None
 
         def _screenshot(label: str):
             """Save debug screenshot (fire-and-forget, non-blocking)."""
@@ -190,8 +270,8 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
                     "TikTok redirected to login page — session expired! "
                     "Refresh TIKTOK_SESSION_ID: F12 → Storage → Cookies → tiktok.com → sessionid"
                 )
-                await page.screenshot(path=_screenshot("session_expired"))
-                return False
+                await _save_screenshot("session_expired")
+                return UPLOAD_SESSION_EXPIRED
 
             # ---- STEP 2: Find and use file input ----
             logger.info("Looking for file upload input...")
@@ -262,13 +342,12 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
                         logger.warning("Caption still starts with the file name — clearing again...")
                         text = await _clear_and_fill(page, elem, cap_truncated)
                     if caption_has_filename_prefix(text, video_path):
-                        ss = _screenshot("caption_prefixed")
-                        await page.screenshot(path=ss)
+                        ss = await _save_screenshot("caption_prefixed")
                         logger.error(
                             "Caption field still starts with the file name; not posting. "
                             f"Screenshot: {ss}"
                         )
-                        return False
+                        return _result(UPLOAD_FAILED)
                     caption_filled = True
                     logger.info(f"Caption filled ({len(cap_truncated)} chars) via {sel}")
                     break
@@ -277,8 +356,10 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
                     continue
 
             if not caption_filled:
-                logger.warning("Caption could not be filled automatically — you may need to paste manually")
-                await page.screenshot(path=_screenshot("caption_failed"))
+                # Posting now would publish TikTok's pre-filled file-name caption.
+                ss = await _save_screenshot("caption_failed")
+                logger.error(f"Caption could not be filled; not posting. Screenshot: {ss}")
+                return _result(UPLOAD_FAILED)
 
             await asyncio.sleep(2)
             await _dismiss_popups()
@@ -331,6 +412,8 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
                         btn = locator.last if sel == 'button:has-text("Post")' else locator.first
                         await btn.scroll_into_view_if_needed()
                         await asyncio.sleep(0.5)
+                        # From here on a retry could double-post, so never retry.
+                        state["post_clicked"] = True
                         await btn.click(force=True)
                         logger.info(f"Post button clicked via: {sel}")
                         return True
@@ -340,10 +423,9 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
 
             posted = await _click_post()
             if not posted:
-                ss = _screenshot("post_button_not_found")
-                await page.screenshot(path=ss)
+                ss = await _save_screenshot("post_button_not_found")
                 logger.error(f"Could not find or click Post button. Screenshot: {ss}")
-                return False
+                return _result(UPLOAD_FAILED)
 
             # ---- STEP 6: Confirm upload ----
             # After clicking Post, TikTok may redirect to a success/manage page.
@@ -420,35 +502,35 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
                 await asyncio.sleep(2)
 
             if confirmed:
-                ss = _screenshot("upload_success")
-                await page.screenshot(path=ss)
+                ss = await _save_screenshot("upload_success")
                 logger.info(f"Upload screenshot: {ss}")
                 logger.info("TikTok upload confirmed.")
-            else:
-                # No confirmation text and no redirect: the post may be stuck
-                # behind a dialog or saved as a draft. Do not report success.
-                ss = _screenshot("upload_unconfirmed")
-                await page.screenshot(path=ss)
-                logger.warning(
-                    f"Could not confirm that TikTok published the video. Screenshot: {ss}"
-                )
-            return confirmed
+                return UPLOAD_PUBLISHED
+            # No confirmation text and no redirect: the post may be stuck
+            # behind a dialog or saved as a draft. Do not report success.
+            ss = await _save_screenshot("upload_unconfirmed")
+            logger.warning(
+                f"Could not confirm that TikTok published the video. Screenshot: {ss}"
+            )
+            return UPLOAD_UNCONFIRMED
 
         except Exception as e:
+            if is_crash_error(e):
+                state["crashed"] = True
             logger.error(f"TikTok upload error: {e}")
-            try:
-                ss = _screenshot("upload_error")
-                await page.screenshot(path=ss)
+            ss = await _save_screenshot("upload_error")
+            if ss:
                 logger.error(f"Error screenshot: {ss}")
-            except Exception:
-                pass
 
             if any(kw in str(e).lower() for kw in ["session", "login", "auth"]):
                 logger.error(
                     "Likely session expiry. "
                     "Refresh: F12 → Storage → Cookies → tiktok.com → sessionid → copy Value → paste in .env"
                 )
-            return False
+            return _result(UPLOAD_FAILED)
 
         finally:
-            await browser.close()
+            try:
+                await browser.close()
+            except Exception as ce:
+                logger.debug(f"browser.close() failed (already gone?): {ce}")

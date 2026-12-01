@@ -1,14 +1,26 @@
-# systemd user service: one pipeline run (create today's video and upload it).
-# Triggered daily by aws-tiktok-bot.timer. Install instructions: see README.md
-# ("Running it on a schedule"). Adjust the two paths below if you cloned the
-# repo somewhere other than ~/TikTok-Automation (quote paths that contain spaces).
+# systemd user service: one idempotent run of the bot (main.py --once).
+# Started by aws-tiktok-bot.timer at 09:00, 13:00 and 19:00. main.py posts at most
+# once per day: later runs exit at once if today's video is already published, or
+# retry only the upload if it was created but not published.
+#
+# Install with deploy/install.sh (it rewrites the paths below if the repo is not
+# at ~/TikTok-Automation).
+#
+# Exit codes: 0 = published or already posted today, 2 = video created but not
+# published, 1 = pipeline error. Only 0 counts as success, so 1 and 2 show up as
+# "failed" in `systemctl --user status aws-tiktok-bot`.
 
 [Unit]
-Description=AWS TikTok Bot: create and upload today's AWS explainer video
+Description=AWS TikTok Bot: publish today's AWS explainer video (idempotent)
 
 [Service]
 Type=oneshot
 WorkingDirectory=%h/TikTok-Automation/aws-tiktok-bot
-ExecStart=%h/TikTok-Automation/aws-tiktok-bot/.venv/bin/python main.py --once
-# Script + voiceover + render + TikTok processing usually take a few minutes.
+Environment=PYTHONUNBUFFERED=1
+# Wait up to ~5 minutes for the network (e.g. just after resume or boot)
+ExecStartPre=/bin/sh -c 'for i in $$(seq 1 20); do curl -sf --max-time 5 https://www.tiktok.com -o /dev/null && exit 0; echo "waiting for network ($$i/20)"; sleep 15; done; echo "no network after 5 minutes"; exit 1'
+# Visible browser (headless crashes on TikTok Studio) on a virtual screen, so
+# nothing appears on the desktop and no login session is needed
+ExecStart=/usr/bin/xvfb-run -a -s "-screen 0 1920x1080x24" %h/TikTok-Automation/aws-tiktok-bot/.venv/bin/python main.py --once
 TimeoutStartSec=45min
+SuccessExitStatus=0
