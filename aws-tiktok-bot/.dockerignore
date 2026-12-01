@@ -1,0 +1,15 @@
+# Secrets and local state never go into the image
+.env
+logs/
+output/
+
+# Python / tooling caches
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Media
+*.mp4
+*.mp3
