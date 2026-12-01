@@ -3,6 +3,10 @@ Progress Tracker — JSON state manager for the daily series
 (one day per catalogue entry, SERIES_LENGTH days in total).
 Uses atomic writes and file locking to prevent corruption on repeated runs.
 When every service is done, the progress file is archived and the series restarts.
+
+Each completed entry records the local date it was created ("date") and, once TikTok
+confirms it, the local date it was published ("uploaded_on"). main.py uses these to
+post at most once per day and to retry only the upload of a created-but-unpublished video.
 """
 
 import json
@@ -10,11 +14,23 @@ import fcntl
 import logging
 from pathlib import Path
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
+import config
 from config import SERIES_LENGTH
 
 logger = logging.getLogger(__name__)
 PROGRESS_FILE = Path("logs/progress.json")
+
+
+def local_now() -> datetime:
+    """Current time in the configured TIMEZONE (default Asia/Kathmandu)."""
+    return datetime.now(ZoneInfo(config.TIMEZONE))
+
+
+def local_today() -> str:
+    """Today's date in the configured TIMEZONE, as YYYY-MM-DD."""
+    return local_now().date().isoformat()
 
 
 def _read_progress() -> dict:
@@ -108,19 +124,27 @@ def get_next_service() -> dict:
     return AWS_SERVICES[0]
 
 
-def mark_completed(service_name: str, video_path: str, uploaded: bool = False) -> None:
+def mark_completed(service_name: str, video_path: str, uploaded: bool = False,
+                   caption_path: str | None = None) -> None:
     """
     Mark a service's video as created.
     Increments current_day and updates streak. `uploaded` records whether TikTok
     confirmed the upload; only confirmed uploads count towards total_uploaded.
     """
     data = _read_progress()
-    data["completed"].append({
+    today = local_today()
+    entry = {
         "name": service_name,
         "video_path": video_path,
+        "caption_path": caption_path,
+        "day": len(data["completed"]) + 1,
+        "date": today,
         "uploaded": bool(uploaded),
         "completed_at": datetime.now().isoformat()
-    })
+    }
+    if uploaded:
+        entry["uploaded_on"] = today
+    data["completed"].append(entry)
     data["current_day"] = len(data["completed"]) + 1
     data["last_run"] = datetime.now().isoformat()
     data["stats"]["total_videos_created"] += 1
@@ -175,3 +199,62 @@ def get_stats() -> dict:
         "estimated_finish_date": est_finish,
         "last_run": data.get("last_run", "never")
     }
+
+
+def default_caption_path(video_path: str) -> str:
+    """Caption file written next to the MP4: <name>.mp4 -> <name>_caption.txt."""
+    p = Path(video_path)
+    return str(p.with_name(f"{p.stem}_caption.txt"))
+
+
+def uploaded_today() -> dict | None:
+    """The completed entry published today (local date), if any."""
+    today = local_today()
+    for entry in _read_progress()["completed"]:
+        if entry.get("uploaded") is True and entry.get("uploaded_on", entry.get("date")) == today:
+            return entry
+    return None
+
+
+def pending_upload() -> dict | None:
+    """
+    The oldest completed entry whose video was created but never published
+    (uploaded is explicitly False). Entries from before the field existed are ignored.
+    """
+    for entry in _read_progress()["completed"]:
+        if entry.get("uploaded") is False:
+            return entry
+    return None
+
+
+def record_upload(service_name: str, status: str) -> None:
+    """
+    Record an upload attempt for an existing completed entry (the most recent one
+    with this name). status is an uploader UPLOAD_* string; only "published" marks
+    the entry uploaded and counts towards total_uploaded.
+    """
+    data = _read_progress()
+    entries = [e for e in data["completed"] if e["name"] == service_name]
+    if not entries:
+        raise KeyError(f"No completed entry for {service_name}")
+    entry = entries[-1]
+    entry["upload_status"] = status
+    entry["last_upload_attempt"] = datetime.now().isoformat()
+    if status == "published" and entry.get("uploaded") is not True:
+        entry["uploaded"] = True
+        entry["uploaded_on"] = local_today()
+        data["stats"]["total_uploaded"] += 1
+    data["last_run"] = datetime.now().isoformat()
+    _write_progress(data)
+    logger.info(f"Upload recorded: {service_name} | status={status}")
+
+
+def requeue(service_name: str) -> None:
+    """Drop a completed entry (e.g. its video file is gone) so the service is made again."""
+    data = _read_progress()
+    before = len(data["completed"])
+    data["completed"] = [e for e in data["completed"] if e["name"] != service_name]
+    if len(data["completed"]) != before:
+        data["current_day"] = len(data["completed"]) + 1
+        _write_progress(data)
+        logger.warning(f"Re-queued {service_name}: it will be generated again")
