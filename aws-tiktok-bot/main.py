@@ -2,11 +2,15 @@
 AWS TikTok Bot — Daily Orchestrator
 Generates one AWS service video per day and uploads to TikTok @......rabinnnn
 
-Schedule: runs daily at 09:00 local time (Asia/Kathmandu = Nepal)
+Run modes:
+  python3 main.py            # same as --once: run the pipeline one time and exit
+  python3 main.py --once     # for a systemd timer or cron (no duplicate posts on restart)
+  python3 main.py --daemon   # run now, then keep running and repeat daily at UPLOAD_TIME
+
 Creator: Rabin Mishra | rabinmishra.com.np | github.com/Rabin-Mishra
 """
 
-import os, logging, asyncio
+import os, sys, logging, asyncio, argparse
 from datetime import datetime
 from pathlib import Path
 from logging.handlers import RotatingFileHandler
@@ -39,11 +43,12 @@ from services import (
 )
 
 
-def run_daily_pipeline():
+def run_daily_pipeline() -> bool:
     """
     Full pipeline: tracker → script → audio → subtitles → background → video → upload.
     Each step is independently logged.
     On failure: error is logged, service is marked failed, bot continues next day.
+    Returns True if the video was created, False if any step raised.
     """
     logger.info("=" * 60)
     logger.info(f"PIPELINE START: {datetime.now().isoformat()}")
@@ -133,6 +138,7 @@ def run_daily_pipeline():
         print("=" * 60 + "\n")
 
         logger.info(f"PIPELINE SUCCESS: Day {day} | {service_name} | {duration:.1f}s")
+        return True
 
     except Exception as e:
         logger.error(f"PIPELINE FAILED for {service_name}: {e}", exc_info=True)
@@ -140,28 +146,50 @@ def run_daily_pipeline():
         print(f"\n❌ Pipeline failed for {service_name}.")
         print(f"   Error: {e}")
         print(f"   Full details: logs/pipeline.log\n")
+        return False
 
 
-if __name__ == "__main__":
+def parse_args(argv=None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="AWS TikTok Bot — daily AWS explainer videos")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true",
+                      help="run the pipeline one time and exit (default; use with a systemd timer or cron)")
+    mode.add_argument("--daemon", action="store_true",
+                      help="run now, then stay running and repeat daily at UPLOAD_TIME")
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
     tracker.initialize_tracker()
     stats = tracker.get_stats()
+    upload_time = os.getenv("UPLOAD_TIME", "09:00")
 
     print("\n🚀 AWS TikTok Bot")
     print(f"👤 Creator:   {OWNER_NAME} | {TIKTOK_HANDLE}")
     print(f"🌐 Portfolio: {PORTFOLIO_SHORT}")
-    print(f"📅 Schedule:  Daily at {os.getenv('UPLOAD_TIME','09:00')} (Nepal time)")
+    if args.daemon:
+        print(f"📅 Schedule:  Daily at {upload_time} (local time)")
+    else:
+        print("📅 Mode:      single run (--once)")
     print(f"📊 Progress:  {stats['done']}/{stats['total']} services ({stats['completion_percentage']}%)")
     print(f"🔥 Streak:    {stats['streak']} days")
     print(f"🏁 Est. done: {stats['estimated_finish_date']}")
 
     print("\n▶️  Running pipeline now...\n")
-    run_daily_pipeline()
+    ok = run_daily_pipeline()
 
-    # Schedule daily runs
-    upload_time = os.getenv("UPLOAD_TIME", "09:00")
+    if not args.daemon:
+        return 0 if ok else 1
+
+    # Daemon mode: schedule daily runs and keep the process alive
     schedule.every().day.at(upload_time).do(run_daily_pipeline)
     logger.info(f"Scheduler active — next run at {upload_time} daily")
 
     while True:
         schedule.run_pending()
         time.sleep(60)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
