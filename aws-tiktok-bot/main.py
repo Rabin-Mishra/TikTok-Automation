@@ -37,6 +37,7 @@ from dotenv import load_dotenv
 from config import OWNER_NAME, TIKTOK_HANDLE, PORTFOLIO_SHORT, SERIES_LENGTH
 from services import (
     tracker,
+    notifier,
     script_generator,
     voiceover,
     subtitle_generator,
@@ -120,6 +121,14 @@ def _finish_upload(entry_name: str, day, label: str, video_path: str, caption: s
                    caption_path: str, status: str, duration=None) -> int:
     """Record the upload outcome, print manual steps if needed, return the exit code."""
     tracker.record_upload(entry_name, status)
+    if status == uploader.UPLOAD_PUBLISHED:
+        notifier.notify_published(entry_name, day)
+    elif status == uploader.UPLOAD_SESSION_EXPIRED:
+        notifier.notify_session_expired()
+    elif status == uploader.UPLOAD_UNCONFIRMED:
+        notifier.notify_unconfirmed(entry_name)
+    else:
+        notifier.notify_upload_failed(entry_name, day, status)
     if status != uploader.UPLOAD_PUBLISHED:
         logger.warning(f"Not published (status={status}) — showing manual upload instructions...")
         uploader.save_locally(video_path, caption, entry_name, caption_path=caption_path)
@@ -182,6 +191,7 @@ def run_full_pipeline() -> int:
     except Exception as e:
         logger.error(f"PIPELINE FAILED for {service_name}: {e}", exc_info=True)
         tracker.mark_failed(service_name, str(e))
+        notifier.notify_pipeline_error(service_name, e)
         print(f"\n❌ Pipeline failed for {service_name}.")
         print(f"   Error: {e}")
         print("   Full details: logs/pipeline.log\n")
@@ -212,6 +222,7 @@ def retry_pending_upload(entry: dict, force: bool = False) -> int:
             f"{name}: the last attempt clicked Post but was not confirmed. Check TikTok; if it is "
             "live run `python main.py --mark-published`, otherwise `python main.py --once --force`."
         )
+        notifier.notify_unconfirmed(name)
         return EXIT_NOT_PUBLISHED
 
     logger.info(f"Retrying only the upload of {name} (created {entry.get('date', '?')}); no API calls")
