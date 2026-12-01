@@ -1,10 +1,3 @@
-# OWNER METADATA
-OWNER_NAME    = "Rabin Mishra"
-TIKTOK_HANDLE = "@......rabinnnn"
-GITHUB        = "https://github.com/Rabin-Mishra"
-PORTFOLIO     = "https://rabinmishra.com.np/"
-LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
-
 """
 TikTok Auto-Uploader — Playwright browser automation via sessionid cookie.
 No official API required. Session cookie persists ~60 days.
@@ -20,11 +13,13 @@ from pathlib import Path
 from datetime import datetime
 from dotenv import load_dotenv
 
+from config import TIKTOK_PROFILE_URL
+
 load_dotenv()
 logger = logging.getLogger(__name__)
 
 TIKTOK_UPLOAD_URL = "https://www.tiktok.com/tiktokstudio/upload"
-TIKTOK_PROFILE    = "https://www.tiktok.com/@......rabinnnn"
+TIKTOK_PROFILE    = TIKTOK_PROFILE_URL
 
 
 def save_locally(video_path: str, caption: str, service_name: str) -> dict:
@@ -48,7 +43,7 @@ def save_locally(video_path: str, caption: str, service_name: str) -> dict:
 
     print("\n" + "=" * 60)
     print("📱 MANUAL UPLOAD INSTRUCTIONS")
-    print(f"   1. Open: https://www.tiktok.com/@......rabinnnn")
+    print(f"   1. Open: {TIKTOK_PROFILE}")
     print(f"   2. Click Upload")
     print(f"   3. Select file: {video_path}")
     print(f"   4. Paste caption from: {caption_path}")

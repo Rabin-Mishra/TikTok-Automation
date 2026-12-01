@@ -1,10 +1,3 @@
-# OWNER METADATA
-OWNER_NAME    = "Rabin Mishra"
-TIKTOK_HANDLE = "@......rabinnnn"
-GITHUB        = "https://github.com/Rabin-Mishra"
-PORTFOLIO     = "https://rabinmishra.com.np/"
-LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
-
 """
 Background Generator — creates 1080x1920 gradient PNG per AWS service category.
 Each category has a unique color scheme so viewers can visually identify content type.
@@ -14,11 +7,10 @@ import logging
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
+from config import FONT_BOLD
+
 logger = logging.getLogger(__name__)
 
-# Verified system font paths (confirmed on this Ubuntu 24.04 install)
-FONT_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
-FONT_REG  = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
 AWS_ORANGE = (255, 153, 0)
 
 # Category color schemes: (top_rgb, bottom_rgb, accent_rgb)

@@ -1,10 +1,3 @@
-# OWNER METADATA
-OWNER_NAME    = "Rabin Mishra"
-TIKTOK_HANDLE = "@......rabinnnn"
-GITHUB        = "https://github.com/Rabin-Mishra"
-PORTFOLIO     = "https://rabinmishra.com.np/"
-LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
-
 """
 AWS TikTok Bot — Daily Orchestrator
 Generates one AWS service video per day and uploads to TikTok @......rabinnnn
@@ -20,6 +13,8 @@ from logging.handlers import RotatingFileHandler
 
 import schedule, time
 from dotenv import load_dotenv
+
+from config import OWNER_NAME, TIKTOK_HANDLE, PORTFOLIO_SHORT
 
 load_dotenv()
 
@@ -116,7 +111,7 @@ def run_daily_pipeline():
         Path(caption_path).write_text(caption_final, encoding="utf-8")
 
         # STEP 6: Upload to TikTok
-        logger.info("Uploading to TikTok @......rabinnnn...")
+        logger.info(f"Uploading to TikTok {TIKTOK_HANDLE}...")
         upload_success = asyncio.run(uploader.upload_to_tiktok(video_path, caption_final))
 
         if not upload_success:
@@ -154,8 +149,8 @@ if __name__ == "__main__":
     stats = tracker.get_stats()
 
     print("\n🚀 AWS TikTok Bot")
-    print(f"👤 Creator:   Rabin Mishra | @......rabinnnn")
-    print(f"🌐 Portfolio: rabinmishra.com.np")
+    print(f"👤 Creator:   {OWNER_NAME} | {TIKTOK_HANDLE}")
+    print(f"🌐 Portfolio: {PORTFOLIO_SHORT}")
     print(f"📅 Schedule:  Daily at {os.getenv('UPLOAD_TIME','09:00')} (Nepal time)")
     print(f"📊 Progress:  {stats['done']}/{stats['total']} services ({stats['completion_percentage']}%)")
     print(f"🔥 Streak:    {stats['streak']} days")

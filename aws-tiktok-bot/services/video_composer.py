@@ -1,10 +1,3 @@
-# OWNER METADATA
-OWNER_NAME    = "Rabin Mishra"
-TIKTOK_HANDLE = "@......rabinnnn"
-GITHUB        = "https://github.com/Rabin-Mishra"
-PORTFOLIO     = "https://rabinmishra.com.np/"
-LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
-
 """
 Video Composer — FFmpeg orchestrator.
 Builds 1080x1920 TikTok-compatible MP4 with:
@@ -19,11 +12,10 @@ Builds 1080x1920 TikTok-compatible MP4 with:
 import subprocess, logging, json, textwrap, requests
 from pathlib import Path
 
+from config import FONT_BOLD, FONT_REG, OWNER_NAME, PORTFOLIO_SHORT, GITHUB_SHORT, LINKEDIN_SHORT
+
 logger = logging.getLogger(__name__)
 
-# Verified font paths on this Ubuntu install
-FONT_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
-FONT_REG  = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
 
 # Color hex strings for FFmpeg drawtext (no # prefix)
 C_ORANGE   = "FF9900"   # AWS orange
@@ -254,7 +246,7 @@ def compose_video(
     f.append(
         f"[va]drawtext="
         f"fontfile='{FONT_BOLD}':"
-        f"text='Rabin Mishra':"
+        f"text='{_ffmpeg_escape(OWNER_NAME)}':"
         f"fontsize=32:"
         f"fontcolor={C_WHITE}:"
         f"x=54:y=1740[vb]"
@@ -264,14 +256,14 @@ def compose_video(
     f.append(
         f"[vb]drawtext="
         f"fontfile='{FONT_REG}':"
-        f"text='rabinmishra.com.np':"
+        f"text='{_ffmpeg_escape(PORTFOLIO_SHORT)}':"
         f"fontsize=26:"
         f"fontcolor={C_BLUE}:"
         f"x=54:y=1790[vc]"
     )
 
     # 13. GitHub + LinkedIn (smaller, dimmed)
-    social_text = _ffmpeg_escape("github.com/Rabin-Mishra  |  linkedin.com/in/rabin-mishra-3782ba214/")
+    social_text = _ffmpeg_escape(f"{GITHUB_SHORT}  |  {LINKEDIN_SHORT}")
     f.append(
         f"[vc]drawtext="
         f"fontfile='{FONT_REG}':"
