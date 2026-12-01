@@ -9,8 +9,10 @@ Builds 1080x1920 TikTok-compatible MP4 with:
   - Optional background music at 10% volume
 """
 
-import subprocess, logging, json, textwrap, requests
+import subprocess, logging, json, requests
 from pathlib import Path
+
+from PIL import ImageFont
 
 from config import FONT_BOLD, FONT_REG, OWNER_NAME, PORTFOLIO_SHORT, GITHUB_SHORT, LINKEDIN_SHORT
 
@@ -27,6 +29,60 @@ C_DIM      = "AAAAAA"   # github/linkedin
 # Bullet for the category label and key points. Liberation Sans has U+2022 (•)
 # but not U+25B8 (▸), which rendered as an empty box.
 BULLET = "\u2022"
+
+# ---- Layout (1080x1920) ----
+# TikTok overlays its like/comment/share buttons on the right and the caption
+# at the bottom, so text stays out of the right-most SAFE_RIGHT pixels and the
+# subtitles sit above the credits block.
+W, H            = 1080, 1920
+SAFE_RIGHT      = 120    # keep the right-most 120 px free of important text
+TITLE_MAX_W     = W - 2 * SAFE_RIGHT   # centred titles stay inside 120..960
+KP_TOP          = 540    # first key point
+KP_BOTTOM       = 1320   # key points must end above the subtitles
+KP_X            = 80     # key point x after the slide-in
+KP_MAX_W        = W - SAFE_RIGHT - KP_X
+SUB_MARGIN_V    = 470    # subtitle baseline block ends at y = 1920 - 470 = 1450
+CREDITS_TOP     = 1680   # day counter + credits from here down
+
+
+def _fit_font_size(text: str, font_path: str, max_size: int, max_width: int, min_size: int = 20) -> int:
+    """Largest font size <= max_size at which `text` fits in max_width pixels."""
+    size = max_size
+    while size > min_size and ImageFont.truetype(font_path, size).getlength(text) > max_width:
+        size -= 2
+    return size
+
+
+def _wrap_px(text: str, font, max_width: int, first_prefix: str, next_prefix: str) -> list[str]:
+    """Greedy word wrap measured in pixels (not characters)."""
+    lines, current, prefix = [], "", first_prefix
+    for word in str(text).split():
+        candidate = f"{current} {word}" if current else word
+        if current and font.getlength(prefix + candidate) > max_width:
+            lines.append(prefix + current)
+            current, prefix = word, next_prefix
+        else:
+            current = candidate
+    if current:
+        lines.append(prefix + current)
+    return lines
+
+
+def _layout_key_points(key_points: list[str]) -> tuple[int, list[list[str]]]:
+    """
+    Pick the largest font size (32 down to 24) at which all key points fit between
+    KP_TOP and KP_BOTTOM, and return (font_size, wrapped lines per key point).
+    """
+    for size in (32, 30, 28, 26, 24):
+        font = ImageFont.truetype(FONT_BOLD, size)
+        wrapped = [_wrap_px(kp, font, KP_MAX_W, f"{BULLET} ", "  ") for kp in key_points]
+        line_h = size + 8
+        gap = 50 if size >= 30 else 36
+        total = sum(len(w) * line_h for w in wrapped) + gap * max(len(wrapped) - 1, 0)
+        if KP_TOP + total <= KP_BOTTOM:
+            return size, wrapped
+    logger.warning("Key points are too long to fit above the subtitles even at 24 px")
+    return size, wrapped
 
 
 class VideoCompositionError(Exception):
@@ -94,6 +150,8 @@ def compose_video(
     # Escape all text strings for FFmpeg
     svc_name  = _ffmpeg_escape(service["name"])
     svc_full  = _ffmpeg_escape(service["full_name"])
+    name_size = _fit_font_size(service["name"], FONT_BOLD, 80, TITLE_MAX_W)
+    full_size = _fit_font_size(service["full_name"], FONT_REG, 32, TITLE_MAX_W)
     svc_cat   = _ffmpeg_escape(service.get("category", "AWS"))
     kp_raw    = script_data.get("key_points", [])
     day_str   = _ffmpeg_escape(f"Day {day_number}/365")
@@ -173,7 +231,7 @@ def compose_video(
         f"[{logo_out}]drawtext="
         f"fontfile='{FONT_BOLD}':"
         f"text='{svc_name}':"
-        f"fontsize=80:"
+        f"fontsize={name_size}:"
         f"fontcolor={C_WHITE}:"
         f"x=(w-text_w)/2:y='if(lt(t,0.5),200,if(lt(t,1.5),200+50*(t-0.5),250))':"
         f"alpha='if(lt(t,0.5),0,if(lt(t,1.5),(t-0.5)/1,1))'[v2]"
@@ -184,7 +242,7 @@ def compose_video(
         f"[v2]drawtext="
         f"fontfile='{FONT_REG}':"
         f"text='{svc_full}':"
-        f"fontsize=32:"
+        f"fontsize={full_size}:"
         f"fontcolor={C_GRAY}:"
         f"x=(w-text_w)/2:y=350[v3]"
     )
@@ -206,35 +264,34 @@ def compose_video(
         f"color={C_ORANGE}@1.0:t=fill[v5]"
     )
 
-    # 9. Key points — staggered wrapped multi-line text with slide-in from left (x=30 to x=80)
-    start_y = 540
-    spacing = 50
-    current = "v5"
+    # 9. Key points — wrapped by pixel width, staggered fade + slide-in from the left
+    #    (x=30 to x=80); font shrinks if needed so the block ends above the subtitles
+    kp_size, kp_wrapped = _layout_key_points([str(k) for k in kp_raw[:4]])
+    kp_line_h = kp_size + 8
+    kp_gap    = 50 if kp_size >= 30 else 36
+    start_y   = KP_TOP
+    current   = "v5"
     kp_starts = [8, 18, 28, 38]
 
-    for i, (kp_text, t_start) in enumerate(zip(kp_raw[:4], kp_starts)):
-        # Wrap text nicely for mobile screen limits
-        wrapped_lines = textwrap.wrap(kp_text, width=42, initial_indent=f"{BULLET} ", subsequent_indent="  ")
-        wrapped_text = "\n".join(wrapped_lines)
-        escaped_text = _ffmpeg_escape(wrapped_text)
-        
+    for i, (wrapped_lines, t_start) in enumerate(zip(kp_wrapped, kp_starts)):
+        escaped_text = _ffmpeg_escape("\n".join(wrapped_lines))
+
         nxt = f"v_kp_{i}"
         fade = f"if(lt(t,{t_start}),0,if(lt(t,{t_start}+1),(t-{t_start})/1,1))"
-        slide_x = f"if(lt(t,{t_start}),30,if(lt(t,{t_start}+1),30+50*(t-{t_start}),80))"
-        
+        slide_x = f"if(lt(t,{t_start}),30,if(lt(t,{t_start}+1),30+50*(t-{t_start}),{KP_X}))"
+
         f.append(
             f"[{current}]drawtext="
             f"fontfile='{FONT_BOLD}':"
             f"text='{escaped_text}':"
-            f"fontsize=32:"
+            f"fontsize={kp_size}:"
             f"fontcolor={C_WHITE}:"
             f"x='{slide_x}':y={start_y}:"
             f"line_spacing=8:"
             f"alpha='{fade}'[{nxt}]"
         )
         current = nxt
-        # Increment y position based on number of wrapped lines rendered
-        start_y += len(wrapped_lines) * (32 + 8) + spacing
+        start_y += len(wrapped_lines) * kp_line_h + kp_gap
 
     # 10. Day counter — bottom section, always visible
     f.append(
@@ -243,7 +300,7 @@ def compose_video(
         f"text='{day_str}':"
         f"fontsize=28:"
         f"fontcolor={C_ORANGE}:"
-        f"x=54:y=1680[va]"
+        f"x=54:y={CREDITS_TOP}[va]"
     )
 
     # 11. Owner name
@@ -253,7 +310,7 @@ def compose_video(
         f"text='{_ffmpeg_escape(OWNER_NAME)}':"
         f"fontsize=32:"
         f"fontcolor={C_WHITE}:"
-        f"x=54:y=1740[vb]"
+        f"x=54:y={CREDITS_TOP + 60}[vb]"
     )
 
     # 12. Portfolio URL
@@ -263,7 +320,7 @@ def compose_video(
         f"text='{_ffmpeg_escape(PORTFOLIO_SHORT)}':"
         f"fontsize=26:"
         f"fontcolor={C_BLUE}:"
-        f"x=54:y=1790[vc]"
+        f"x=54:y={CREDITS_TOP + 110}[vc]"
     )
 
     # 13. GitHub + LinkedIn (smaller, dimmed)
@@ -274,10 +331,11 @@ def compose_video(
         f"text='{social_text}':"
         f"fontsize=20:"
         f"fontcolor={C_DIM}:"
-        f"x=54:y=1845[vd]"
+        f"x=54:y={CREDITS_TOP + 165}[vd]"
     )
 
-    # 14. Burned-in subtitles — smaller font, aligned bottom center, relative to 1080x1920
+    # 14. Burned-in subtitles — bottom-centred two-line block ending at y≈1450,
+    #     above the credits (which start at CREDITS_TOP) and clear of the right edge
     subtitle_style = (
         "FontName=Liberation Sans,"
         "FontSize=44,"
@@ -286,9 +344,11 @@ def compose_video(
         "Outline=2.5,"
         "Shadow=0,"
         "Alignment=2,"
-        "MarginV=120,"
-        "PlayResX=1080,"
-        "PlayResY=1920"
+        f"MarginV={SUB_MARGIN_V},"
+        f"MarginL={SAFE_RIGHT},"
+        f"MarginR={SAFE_RIGHT},"
+        f"PlayResX={W},"
+        f"PlayResY={H}"
     )
     f.append(
         f"[vd]subtitles='{sub_esc}':"
