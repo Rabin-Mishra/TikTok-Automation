@@ -123,7 +123,7 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(
-            headless=True,  # Run headless for daily automation runs
+            headless=False,  # Run headless for daily automation runs
             args=["--no-sandbox", "--disable-dev-shm-usage"]
         )
         context = await browser.new_context(
