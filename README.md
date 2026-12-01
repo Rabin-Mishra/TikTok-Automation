@@ -3,22 +3,27 @@
 > A Python pipeline that turns one AWS service a day into a 55-second vertical explainer video
 > (script, voiceover, subtitles, animated layout) and uploads it to TikTok, with no manual editing.
 
+[![CI](https://github.com/Rabin-Mishra/TikTok-Automation/actions/workflows/ci.yml/badge.svg)](https://github.com/Rabin-Mishra/TikTok-Automation/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-6.1-007808?logo=ffmpeg&logoColor=white)
 ![Gemini](https://img.shields.io/badge/Google%20Gemini-2.5%20Flash-4285F4?logo=googlegemini&logoColor=white)
 ![ElevenLabs](https://img.shields.io/badge/ElevenLabs-TTS-000000)
 ![Playwright](https://img.shields.io/badge/Playwright-Chromium-2EAD33?logo=playwright&logoColor=white)
 ![Status](https://img.shields.io/badge/status-experimental%20%C2%B7%20paused-orange)
+![License](https://img.shields.io/badge/license-MIT-blue)
 
 **Status:** working prototype, currently paused. The full pipeline has produced and published
 **one video so far**:
 [Amazon Lightsail, 25 June 2026 (54 s)](https://www.tiktok.com/@......rabinnnn/video/7655186307697642760).
-The series is paused while the issues listed under [Known issues](#known-issues) are fixed.
+The problems found in that first run have been fixed in code and checked offline (tests and a local
+test render). The uploader changes have not yet been tried against TikTok itself, so the series stays
+paused until a test post confirms them. See [Known issues](#known-issues).
 
-<!-- Add a screenshot or GIF of the real published video here, e.g. docs/images/lightsail-demo.png -->
+<!-- Replace with a frame from the real published video once docs/images/lightsail-demo.png exists -->
 <p align="center">
-  <img src="docs/images/lightsail-demo.png" alt="Frame from the published Lightsail video" width="300">
+  <img src="docs/images/sample-frame.png" alt="Offline test render of the current layout (EC2, sine-wave audio, placeholder key points), not a frame from a published video" width="300">
 </p>
+<p align="center"><sub>Offline test render of the current layout at 20 s (not a published video).</sub></p>
 
 ---
 
@@ -34,6 +39,7 @@ The series is paused while the issues listed under [Known issues](#known-issues)
 - [Getting started](#getting-started)
 - [Configuration](#configuration)
 - [Running it on a schedule](#running-it-on-a-schedule)
+- [Tests and CI](#tests-and-ci)
 - [Troubleshooting](#troubleshooting)
 - [Known issues](#known-issues)
 - [Roadmap](#roadmap)
@@ -45,16 +51,18 @@ The series is paused while the issues listed under [Known issues](#known-issues)
 
 ## What it does
 
-Each day the bot:
+Each run, the bot:
 
-1. **Picks the next AWS service** from a 375-entry catalogue grouped into 14 categories (Compute, Storage, Security, ML/AI and others).
+1. **Picks the next AWS service** from a 375-entry catalogue grouped into 14 categories (Compute, Storage, Security, ML/AI and others). The series is as long as the catalogue, so videos say "Day N/375".
 2. **Writes a script** with Google Gemini 2.5 Flash: a hook, a plain-English explanation, two use cases, one architecture or pricing insight, and a call to action, returned as structured JSON (title, script, key points, hashtags, caption).
 3. **Records a voiceover** with ElevenLabs text-to-speech and measures its exact length with `ffprobe`.
 4. **Generates subtitles** (`.srt`) timed to the length of the voiceover.
 5. **Draws a background** with Pillow: a gradient in the category's colour, a grid, a watermark and a category badge.
-6. **Composes the video** with a single FFmpeg `filter_complex`: service icon, animated title, key points that fade in one by one, burned-in subtitles, credits and optional background music.
-7. **Uploads it to TikTok** by driving TikTok Studio in headless Chromium (Playwright). If the upload fails, it saves the video and caption locally with manual upload instructions.
-8. **Records progress** in `logs/progress.json`, so the next run continues with the next service.
+6. **Composes the video** with a single FFmpeg `filter_complex`: service icon, animated title, key points that fade in one by one, burned-in subtitles, credits and optional background music, all kept inside TikTok's safe area.
+7. **Uploads it to TikTok** by driving TikTok Studio in headless Chromium (Playwright). If TikTok does not confirm the post, or any step fails, it saves the video and caption locally with manual upload instructions.
+8. **Records progress** in `logs/progress.json`, including whether the upload was confirmed, so the next run continues with the next service.
+
+By default `main.py` does one run and exits; a systemd timer (or cron) starts it once a day.
 
 ---
 
@@ -73,7 +81,7 @@ Each day the bot:
 ```mermaid
 sequenceDiagram
     autonumber
-    participant S as Scheduler (main.py)
+    participant S as main.py --once (systemd timer)
     participant T as Tracker
     participant G as Gemini API
     participant E as ElevenLabs API
@@ -93,15 +101,16 @@ sequenceDiagram
     S->>F: background + audio + SRT + icon (+ music)
     F-->>S: final MP4
     S->>U: MP4 + caption (Day N filled in)
-    U->>K: inject sessionid cookie, upload, fill caption, click Post
+    U->>K: inject sessionid cookie, upload, clear and fill caption, click Post
     alt upload confirmed
-        K-->>U: "Video published" / redirect
+        K-->>U: confirmation text or redirect
         U-->>S: True
-    else any step fails
+    else not confirmed, or any step fails
         U-->>S: False (debug screenshot saved)
         S->>S: save MP4 + caption.txt, print manual steps
     end
-    S->>T: mark_completed() or mark_failed()
+    S->>T: mark_completed(uploaded=True/False)
+    Note over S,T: if any step raises instead: mark_failed(), same service retried next run
 ```
 
 ---
@@ -110,17 +119,18 @@ sequenceDiagram
 
 | Step | Module | What it does | Built with |
 |---|---|---|---|
-| — | `main.py` | Orchestrates the run, sets up rotating logs, runs once at start and then daily at `UPLOAD_TIME` | `schedule`, `logging` |
-| — | `services/aws_services_list.py` | 375 AWS services with name, full name, category, difficulty, description, use cases and related services | Python data (generated by `scratch/generate_services.py`) |
-| — | `services/tracker.py` | Picks the next service, records completions and failures, computes stats | JSON with `fcntl` locks and atomic rename |
+| — | `main.py` | Orchestrates a run and sets up rotating logs. `--once` (default) runs the pipeline one time and exits; `--daemon` runs now and then daily at `UPLOAD_TIME` | `argparse`, `schedule`, `logging` |
+| — | `config.py` | Owner details (name, handle, links), font paths and `SERIES_LENGTH` (the number of services in the catalogue), shared by every module | Python |
+| — | `services/aws_services_list.py` | 375 AWS services with name, full name, category, difficulty, description, use cases and related services | Python data (generated by `scripts/generate_services.py`) |
+| — | `services/tracker.py` | Picks the next service, records completions (with an `uploaded` flag) and failures, computes stats, and archives the progress file and restarts when the series is complete | JSON with `fcntl` locks and atomic rename |
 | 1 | `services/script_generator.py` | Prompts Gemini for a 130–145-word script as JSON; retries once on quota errors and asks the model to repair invalid JSON | `google-genai` |
 | 2 | `services/voiceover.py` | Text-to-speech (Adam voice, `eleven_multilingual_v2`); returns the file path and exact duration | `elevenlabs`, `ffprobe` |
 | 3 | `services/subtitle_generator.py` | Splits the script into 6-word chunks, spreads them evenly over the audio, upper case, two lines | Python |
-| 4 | `services/background_generator.py` | Category-coloured gradient, grid, watermark and category pill | Pillow |
-| 5 | `services/video_composer.py` | Builds the FFmpeg filter graph: text overlays with fade and slide expressions, icon overlay, subtitles, audio mix | FFmpeg (`libx264`, AAC) |
-| 6 | `services/uploader.py` | Logs in with the session cookie, uploads, fills the caption, waits for TikTok's content check, clicks Post, handles dialogs, takes debug screenshots | Playwright (Chromium) |
+| 4 | `services/background_generator.py` | Category-coloured gradient, grid, watermark (between subtitles and credits) and category pill | Pillow |
+| 5 | `services/video_composer.py` | Builds the FFmpeg filter graph: text overlays with fade and slide expressions, icon overlay, subtitles, audio mix; measures text with Pillow so titles and key points stay inside the safe area | FFmpeg (`libx264`, AAC), Pillow |
+| 6 | `services/uploader.py` | Logs in with the session cookie, uploads, clears TikTok's pre-filled caption and fills it, waits for TikTok's content check, clicks Post, handles dialogs, returns `True` only when TikTok confirms the post, takes debug screenshots | Playwright (Chromium) |
 | — | `services/aws_icons_map.json` | Maps each service to its icon in `awslabs/aws-icons-for-plantuml`; icons are downloaded once and cached in `assets/icons/` | `requests` |
-| — | `test_pipeline.py` | Tests each module separately; tests that need API keys are skipped when the keys are missing | Python |
+| — | `tests/` | Offline pytest suite; tests that call Gemini or ElevenLabs only run when asked to | `pytest`, `fontTools` |
 
 ---
 
@@ -138,6 +148,12 @@ sequenceDiagram
 | Whole video | Day counter, credits, burned-in subtitles |
 | End | 2 s buffer after the voiceover |
 
+**Safe area.** TikTok draws its like/comment/share buttons on the right and the caption at the
+bottom. The right-most 120 px stay free of text, titles shrink to fit between x = 120 and 960, key
+points wrap to x ≤ 960 and shrink (32 → 24 px) if needed to end above y = 1320, subtitles end at
+y ≈ 1450, the watermark sits between the subtitles and the credits, and the day counter and credits
+start at y = 1680. Bullets use `•` (U+2022), which Liberation Sans has.
+
 Encoding: H.264 (`-preset fast -crf 23`), `yuv420p`, AAC 192 kbps at 44.1 kHz. Background music,
 if `assets/music/background.mp3` exists, is mixed at 10 % under the voice.
 
@@ -146,7 +162,7 @@ if `assets/music/background.mp3` exists, is mixed at 10 % under the voice.
 ## Upload automation
 
 TikTok Studio changes its page structure often, so every step tries several selectors and saves a
-screenshot to `logs/` when it fails.
+screenshot to `logs/` when it fails. The uploader reports success only when TikTok confirms the post.
 
 ```mermaid
 flowchart TD
@@ -158,21 +174,22 @@ flowchart TD
     E -- yes --> X1[Screenshot: session_expired<br/>return False]
     E -- no --> F[Set file input to MP4]
     F --> G[Wait up to 120 s for processing<br/>preview or editor appears]
-    G --> H["Fill caption<br/>fill(), then click-and-type fallback"]
-    H --> I["Wait for Checking in progress<br/>to disappear, up to 5 min"]
+    G --> H["Clear pre-filled caption<br/>Ctrl+A, Backspace, then insert caption"]
+    H --> H1{Field still starts<br/>with the file name?}
+    H1 -- "yes, after a second try" --> X2[Screenshot: caption_prefixed<br/>return False]
+    H1 -- no --> I["Wait for Checking in progress<br/>to disappear, up to 5 min"]
     I --> J["Click Post<br/>footer button, not the sidebar Posts link"]
     J --> K{Dialog?}
     K -- "Are you sure you want to exit?" --> K1[Click Cancel, click Post again] --> K
     K -- "Continue to post?" --> K2[Click Post now] --> K
     K -- none --> L{Confirmation text<br/>or redirect within 90 s?}
     L -- yes --> M([Screenshot: upload_success<br/>return True])
-    L -- no --> M
+    L -- no --> X3[Screenshot: upload_unconfirmed<br/>return False]
     X --> Z[main.py: save locally +<br/>manual upload instructions]
     X1 --> Z
+    X2 --> Z
+    X3 --> Z
 ```
-
-> Note: as the diagram shows, the uploader currently returns `True` even when no confirmation
-> was detected. See [Known issues](#known-issues).
 
 ---
 
@@ -185,23 +202,30 @@ renamed, so a crash cannot leave a half-written file.
 stateDiagram-v2
     [*] --> Initialized: initialize_tracker()
     Initialized --> Running: get_next_service()
-    Running --> Completed: video created
+    Running --> Completed: video created (uploaded true/false)
     Running --> Failed: exception in any step
     Completed --> Running: next day (day + 1, streak + 1)
     Failed --> Running: next day, same service retried (streak reset)
-    Completed --> [*]: all services done
+    Completed --> Archived: all services done
+    Archived --> Initialized: saved as progress_YYYYMMDD.json, series restarts
 ```
+
+A service counts as completed once its video exists, whether or not the upload was confirmed; each
+completed entry records `uploaded`, and `stats.total_uploaded` only counts confirmed uploads.
+Example of the file's shape:
 
 ```json
 {
   "total_services": 375,
-  "completed": [{ "name": "Lightsail", "video_path": "output/videos/20260625_Lightsail.mp4", "completed_at": "..." }],
+  "completed": [{ "name": "Lightsail", "video_path": "output/videos/20260625_Lightsail.mp4", "uploaded": true, "completed_at": "..." }],
   "failed":    [{ "name": "EC2", "error": "...", "failed_at": "..." }],
   "current_day": 2,
-  "last_run": "2026-06-25T10:17:47",
-  "stats": { "total_videos_created": 1, "total_uploaded": 0, "streak": 1 }
+  "last_run": "...",
+  "stats": { "total_videos_created": 1, "total_uploaded": 1, "streak": 1 }
 }
 ```
+
+Entries written before the `uploaded` field was added do not have it.
 
 ---
 
@@ -210,16 +234,28 @@ stateDiagram-v2
 ```text
 TikTok-Automation/
 ├── README.md
+├── LICENSE                        # MIT
+├── .github/workflows/ci.yml       # ruff + pytest on push and pull request
 ├── docs/
 │   ├── architecture.drawio        # editable diagram (draw.io / diagrams.net)
 │   ├── architecture.svg           # rendered diagram used above
 │   ├── frame-layout.svg
-│   └── images/                    # screenshots for this README
+│   ├── BUILD_PROMPTS.md           # phase-by-phase prompts used to build the project
+│   └── images/                    # screenshots and test renders for this README
 └── aws-tiktok-bot/
-    ├── main.py                    # orchestrator + scheduler
-    ├── test_pipeline.py           # module-by-module tests
-    ├── requirements.txt
+    ├── main.py                    # orchestrator: --once (default) or --daemon
+    ├── config.py                  # owner details, fonts, SERIES_LENGTH
+    ├── requirements.txt           # pinned runtime dependencies
+    ├── requirements-dev.txt       # pytest, ruff, fonttools
+    ├── pyproject.toml             # pytest and ruff settings
+    ├── Dockerfile
+    ├── .dockerignore
     ├── .env.example
+    ├── deploy/
+    │   ├── aws-tiktok-bot.service # systemd user service (main.py --once)
+    │   └── aws-tiktok-bot.timer   # daily at 09:00 local time
+    ├── scripts/
+    │   └── generate_services.py   # writes services/aws_services_list.py
     ├── services/
     │   ├── aws_services_list.py   # 375-service catalogue
     │   ├── aws_icons_map.json     # service → icon URL
@@ -230,6 +266,7 @@ TikTok-Automation/
     │   ├── background_generator.py
     │   ├── video_composer.py
     │   └── uploader.py
+    ├── tests/                     # pytest suite (offline by default)
     ├── assets/
     │   ├── icons/                 # downloaded icon cache
     │   ├── music/                 # optional background.mp3
@@ -237,7 +274,7 @@ TikTok-Automation/
     │   └── fonts/
     ├── output/                    # generated, git-ignored
     │   ├── audio/  subtitles/  frames/  videos/
-    └── logs/                      # pipeline.log, progress.json, debug screenshots
+    └── logs/                      # pipeline.log, progress.json, debug screenshots (git-ignored)
 ```
 
 ---
@@ -270,29 +307,29 @@ playwright install --with-deps chromium
 cp .env.example .env   # then fill in your keys
 ```
 
-### Test each module
+### Check the local modules
 
 ```bash
-python3 test_pipeline.py
+pip install -r requirements-dev.txt
+pytest
 ```
 
-Tests that need an API key are skipped if the key is missing, so you can check the local
-modules (catalogue, tracker, subtitles, background) without any accounts.
+This runs offline and needs no accounts. See [Tests and CI](#tests-and-ci).
 
 ### Run once
 
 ```bash
-python3 main.py
+python3 main.py            # same as: python3 main.py --once
 ```
 
-This produces today's video immediately, then keeps running and repeats every day at `UPLOAD_TIME`.
-Output goes to `output/videos/`, logs to `logs/pipeline.log`.
+This produces today's video, uploads it (or prints manual upload steps), and exits with code 0, or 1
+if the pipeline failed. Output goes to `output/videos/`, logs to `logs/pipeline.log`.
 
 ---
 
 ## Configuration
 
-All settings live in `aws-tiktok-bot/.env`:
+Secrets and schedule settings live in `aws-tiktok-bot/.env`:
 
 | Variable | Purpose |
 |---|---|
@@ -300,34 +337,106 @@ All settings live in `aws-tiktok-bot/.env`:
 | `ELEVENLABS_API_KEY` | ElevenLabs key |
 | `TIKTOK_SESSION_ID` | Value of the `sessionid` cookie for tiktok.com (browser DevTools → Storage → Cookies). Expires periodically. |
 | `TIKTOK_USERNAME` | TikTok handle, without the `@` |
-| `UPLOAD_TIME` | Daily run time, `HH:MM`, in the machine's local time |
+| `UPLOAD_TIME` | Daily run time for `--daemon` mode, `HH:MM`, in the machine's local time. With the systemd timer, the time is set in `deploy/aws-tiktok-bot.timer` instead. |
 | `TIMEZONE` | Informational only at the moment; the scheduler uses the system clock |
 
 > `TIKTOK_SESSION_ID` gives full access to your TikTok account. Never commit `.env`, and refresh
 > the cookie if you think it has leaked.
 
+Everything else that is not secret is in `aws-tiktok-bot/config.py`: the owner name, TikTok handle,
+portfolio, GitHub and LinkedIn links shown in the video and caption, the font paths, and
+`SERIES_LENGTH`, which is computed from the catalogue rather than hard-coded.
+
 ---
 
 ## Running it on a schedule
 
-`main.py` contains its own scheduler loop, so it has to stay running.
+`main.py` runs once and exits by default, so the scheduling is left to the operating system. A
+restart or reboot therefore does not produce an extra video.
 
-**Quick option (survives closing the terminal, not a reboot):**
+### systemd user timer (recommended)
+
+The units in [`aws-tiktok-bot/deploy/`](aws-tiktok-bot/deploy/) run `.venv/bin/python main.py --once`
+every day at 09:00 local time. `Persistent=true` runs a missed day once when the machine is next on.
+They assume the repository is at `~/TikTok-Automation`; if it is not, edit `WorkingDirectory` and
+`ExecStart` in the `.service` file (put double quotes around an `ExecStart` path that contains spaces).
 
 ```bash
-nohup python3 main.py > logs/daemon.log 2>&1 &
-tail -f logs/pipeline.log      # follow progress
-pkill -f "python3 main.py"     # stop
+mkdir -p ~/.config/systemd/user
+cp deploy/aws-tiktok-bot.service deploy/aws-tiktok-bot.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now aws-tiktok-bot.timer
+loginctl enable-linger "$USER"                 # keep user timers running when logged out
+
+systemctl --user list-timers aws-tiktok-bot.timer   # next run
+systemctl --user start aws-tiktok-bot.service       # run now
+journalctl --user -u aws-tiktok-bot.service -f      # follow output
 ```
 
-**Start on boot with cron:**
+### cron
 
 ```cron
-@reboot cd /path/to/TikTok-Automation/aws-tiktok-bot && .venv/bin/python main.py >> logs/daemon.log 2>&1
+0 9 * * * cd /path/to/TikTok-Automation/aws-tiktok-bot && .venv/bin/python main.py --once >> logs/cron.log 2>&1
 ```
 
-Because `main.py` also runs the pipeline as soon as it starts, every restart produces an extra
-video. See the roadmap item on systemd timers.
+### Docker
+
+The image contains Python 3.12, FFmpeg, the Liberation fonts and Playwright's Chromium, and runs
+`main.py --once`. `.env`, `logs/` and `output/` are not copied into the image; pass them in:
+
+```bash
+cd aws-tiktok-bot
+docker build -t aws-tiktok-bot .
+docker run --rm --env-file .env \
+  -v "$PWD/logs:/app/logs" -v "$PWD/output:/app/output" \
+  aws-tiktok-bot
+```
+
+Trigger that `docker run` from a systemd timer or cron to make it daily. Mounting `logs/` keeps
+`progress.json` between runs.
+
+### Long-running process (`--daemon`)
+
+The previous behaviour is still available: run the pipeline now, then stay running and repeat every
+day at `UPLOAD_TIME`.
+
+```bash
+nohup python3 main.py --daemon > logs/daemon.log 2>&1 &
+tail -f logs/pipeline.log      # follow progress
+pkill -f "main.py --daemon"    # stop
+```
+
+In this mode every restart runs the pipeline immediately, so restarting it produces an extra video.
+
+---
+
+## Tests and CI
+
+```bash
+cd aws-tiktok-bot
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+The suite in `tests/` runs offline. It covers the catalogue (size, keys, categories, unique names),
+`config.py` (including the LinkedIn URL), the tracker in a temporary directory (upload counting,
+failure retry, archive and restart), the subtitle and background generators, `_ffmpeg_escape`, the
+title and key-point layout, the uploader's caption check and local fallback, the `--once`/`--daemon`
+flags, and a fontTools check that every character drawn on screen (labels, credits, and every
+catalogue name, full name and category) exists in Liberation Sans.
+
+The Gemini and ElevenLabs tests call paid APIs, so they are skipped unless the key is set **and**
+`RUN_API_TESTS=1`:
+
+```bash
+RUN_API_TESTS=1 pytest tests/test_api_integration.py
+```
+
+There is no automated test for the TikTok upload itself; it needs a real account.
+
+[GitHub Actions](.github/workflows/ci.yml) runs `ruff check .` and `pytest` on every push and pull
+request.
 
 ---
 
@@ -336,33 +445,30 @@ video. See the roadmap item on systemd timers.
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `session_expired_*.png` in `logs/` | The `sessionid` cookie expired | Copy a fresh `sessionid` into `.env` |
+| `upload_unconfirmed_*.png` | Post was clicked but TikTok showed no confirmation or redirect within 90 s | Open the screenshot; check TikTok Studio's drafts and posts, then upload manually from `output/videos/` if needed |
+| `caption_prefixed_*.png` | The caption field could not be cleared of the pre-filled file name | Open the screenshot, update the caption selectors in `uploader.py` |
 | `post_button_not_found_*.png` | TikTok changed the page | Open the screenshot, update the selectors in `uploader.py` |
 | `FFmpeg returned code 1` | Missing font, FFmpeg built without `libass`, or a character the escaping doesn't handle | Read the last lines of FFmpeg's stderr in `logs/pipeline.log` |
 | `Gemini quota hit` | Free-tier rate limit | The script waits 60 s and retries once; otherwise run again later |
-| Boxes (□) instead of bullets in the video | The font lacks the `▸` glyph | See Known issues |
+| Boxes (□) in a key point | Gemini returned a character Liberation Sans does not have (for example an emoji) | See Known issues |
 
 ---
 
 ## Known issues
 
-These are open and the reason the series is paused. They are listed here deliberately.
+These are open. They are listed here deliberately.
 
-- **False upload success.** `upload_to_tiktok()` returns `True` even when no confirmation was
-  detected. Several "upload_success" screenshots from the first run actually show the
-  *"Are you sure you want to exit?"* dialog.
-- **Caption prefixed with the file name.** TikTok pre-fills the caption with the file name, and
-  the caption is typed after it (the published post begins `20260625_LightsailAWS Lightsail…`).
-- **Missing glyph.** Liberation Sans has no `▸` (U+25B8), so the category label and key points
-  render with an empty box in front.
-- **Overlapping layout.** Subtitles (MarginV 120) overlap the credits block, the service-name
-  watermark runs into the fourth key point, and the bottom of the frame sits under TikTok's own
-  caption overlay.
+- **Upload fixes not yet verified on TikTok.** After the first run, the uploader was changed to
+  return `False` unless TikTok confirms the post (several "upload_success" screenshots from that run
+  actually showed the *"Are you sure you want to exit?"* dialog), and to clear the caption that
+  TikTok pre-fills with the file name (the published post begins `20260625_LightsailAWS Lightsail…`).
+  The caption check has unit tests and the clearing logic was tried on a local page in headless
+  Chromium, but neither change has been run against TikTok Studio yet.
 - **Subtitle timing is approximate.** Chunks are spread evenly over the audio rather than aligned
   to the speech, so they drift on long words and pauses.
-- **Series counter.** The catalogue has 375 services but the video says "Day N/365", and after
-  the last service the tracker does not actually restart.
-- **Progress counts unpublished videos.** A video is marked completed even when the upload failed,
-  and `total_uploaded` is never incremented.
+- **Key points are not glyph-checked.** Static text and all catalogue names are tested against the
+  font, but key points come from Gemini at run time; an emoji or rare symbol in one would render as
+  an empty box.
 - **Outdated catalogue entries.** Some services in the catalogue have since been retired, closed to
   new customers or renamed by AWS, which matters for an educational series.
 
@@ -370,12 +476,12 @@ These are open and the reason the series is paused. They are listed here deliber
 
 ## Roadmap
 
-- [ ] Fix the issues above (correct return value, clear the caption field first, safe-zone layout, `•` bullets)
+- [x] Fix the first-run issues: correct upload return value, clear the caption field first, safe-zone layout, `•` bullets, series length (uploader changes still need a live test)
 - [ ] Word-level subtitle timing from ElevenLabs' timestamped speech endpoint
 - [ ] Gemini structured output (`response_mime_type="application/json"` with a schema) instead of JSON repair
-- [ ] Move owner details and paths into one `config.py`
-- [ ] Replace the `while True` loop with a one-shot run triggered by a systemd timer, and add a Dockerfile
-- [ ] Unit tests with `pytest` and a GitHub Actions workflow (ruff + pytest)
+- [x] Move owner details and paths into one `config.py`
+- [x] Replace the `while True` loop with a one-shot run triggered by a systemd timer, and add a Dockerfile
+- [x] Unit tests with `pytest` and a GitHub Actions workflow (ruff + pytest)
 - [ ] Review the catalogue against current AWS service status
 - [ ] Evaluate TikTok's official Content Posting API instead of browser automation
 - [ ] Label posts as AI-generated (script and voice are generated)
@@ -410,10 +516,10 @@ screenshots and fixes in the uploader came from that process. The phase prompts 
 - Service icons: [awslabs/aws-icons-for-plantuml](https://github.com/awslabs/aws-icons-for-plantuml)
 - Text-to-speech: [ElevenLabs](https://elevenlabs.io) · Script generation: [Google Gemini](https://ai.google.dev)
 
-This is a personal educational project. It is not affiliated with or endorsed by Amazon Web
-Services or TikTok. AWS and the AWS service names are trademarks of Amazon.com, Inc. Automating a
-TikTok account through its web interface may conflict with TikTok's terms of service; use it on your
-own account and at your own risk.
+This is a personal educational project, released under the [MIT License](LICENSE). It is not
+affiliated with or endorsed by Amazon Web Services or TikTok. AWS and the AWS service names are
+trademarks of Amazon.com, Inc. Automating a TikTok account through its web interface may conflict
+with TikTok's terms of service; use it on your own account and at your own risk.
 
 ---
 
