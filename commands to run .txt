@@ -1,0 +1,44 @@
+### 1. Verification Commands
+Run these commands in your terminal to verify and run the pipeline:
+
+```bash
+# Navigate to the project directory
+cd "/home/rabin/Documents/TikTok Automation/aws-tiktok-bot"
+
+# 1. Run the isolated test suite (verifies all modules)
+python3 test_pipeline.py
+
+# 2. Run the pipeline interactively (generates today's video immediately, then schedules daily runs)
+python3 main.py
+
+# 3. Run as a background daemon (keeps running after you close the terminal)
+nohup python3 main.py > logs/daemon.log 2>&1 &
+
+# 4. Monitor the logs in real time
+tail -f logs/pipeline.log
+
+# 5. Check the generated video and audio files
+ls -lh output/videos/
+ls -lh output/audio/
+ls -lh output/subtitles/
+
+# 6. Stop the background daemon if needed
+pkill -f "python3 main.py"
+```
+
+---
+
+### 2. Will this automatically run if the project is closed?
+Yes, **as long as the system is powered on and the daemon process is running**. 
+
+- **Closing the IDE / Code Editor:** The script runs as a standard OS-level Python process. It does **not** need your IDE or project window open to execute.
+- **Closing the Terminal:** If you start the bot with `python3 main.py`, closing the terminal will kill it. However, if you use the `nohup` command shown above, it will continue running in the background even after you close your terminal.
+- **System Reboot (Auto-Start):** If your computer restarts, the daemon will stop. To make it start automatically on boot, you can add it to your user's `crontab`:
+
+```bash
+# Open crontab editor
+crontab -e
+
+# Add this line at the bottom to start the bot automatically on system startup:
+@reboot cd "/home/rabin/Documents/TikTok Automation/aws-tiktok-bot" && nohup python3 main.py > logs/daemon.log 2>&1 &
+```

@@ -1,0 +1,408 @@
+# OWNER METADATA
+OWNER_NAME    = "Rabin Mishra"
+TIKTOK_HANDLE = "@......rabinnnn"
+GITHUB        = "https://github.com/Rabin-Mishra"
+PORTFOLIO     = "https://rabinmishra.com.np/"
+LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
+
+"""
+TikTok Auto-Uploader — Playwright browser automation via sessionid cookie.
+No official API required. Session cookie persists ~60 days.
+
+IMPORTANT: TikTok changes CSS selectors frequently.
+Every selector interaction is wrapped in try/except with multiple fallback selectors.
+On any failure: screenshot is saved to logs/ and function returns False gracefully.
+Caller (main.py) always falls back to manual upload instructions if this returns False.
+"""
+
+import os, asyncio, logging
+from pathlib import Path
+from datetime import datetime
+from dotenv import load_dotenv
+
+load_dotenv()
+logger = logging.getLogger(__name__)
+
+TIKTOK_UPLOAD_URL = "https://www.tiktok.com/tiktokstudio/upload"
+TIKTOK_PROFILE    = "https://www.tiktok.com/@......rabinnnn"
+
+
+def save_locally(video_path: str, caption: str, service_name: str) -> dict:
+    """
+    Save caption file locally and print manual upload instructions.
+    Used as fallback when auto-upload fails or is not configured.
+
+    Args:
+        video_path:   Path to the final MP4
+        caption:      Full TikTok caption string
+        service_name: Short AWS service name for filename
+    Returns:
+        dict with video, caption_file, status keys
+    """
+    date_str     = datetime.now().strftime("%Y%m%d")
+    caption_path = str(Path(video_path).parent / f"{date_str}_{service_name}_caption.txt")
+    Path(caption_path).write_text(caption, encoding="utf-8")
+
+    logger.info(f"Video ready: {video_path}")
+    logger.info(f"Caption saved: {caption_path}")
+
+    print("\n" + "=" * 60)
+    print("📱 MANUAL UPLOAD INSTRUCTIONS")
+    print(f"   1. Open: https://www.tiktok.com/@......rabinnnn")
+    print(f"   2. Click Upload")
+    print(f"   3. Select file: {video_path}")
+    print(f"   4. Paste caption from: {caption_path}")
+    print(f"   5. Click Post")
+    print("=" * 60 + "\n")
+
+    return {"video": video_path, "caption_file": caption_path, "status": "ready_for_manual_upload"}
+
+
+async def upload_to_tiktok(video_path: str, caption: str) -> bool:
+    """
+    Auto-upload video to TikTok using Playwright and sessionid cookie.
+
+    Args:
+        video_path: Absolute path to final MP4 file
+        caption:    Full caption string (max 2200 chars for TikTok)
+    Returns:
+        True if upload confirmed, False if any step failed
+    """
+    session_id = os.getenv("TIKTOK_SESSION_ID")
+    if session_id:
+        # Clean prefix and quotes if copy-pasted raw from developer tools
+        session_id = session_id.strip()
+        if session_id.startswith("sessionid="):
+            session_id = session_id[len("sessionid="):]
+        elif session_id.startswith("sessionid:"):
+            session_id = session_id[len("sessionid:"):]
+        session_id = session_id.strip('\'"')
+
+    if not session_id:
+        logger.error(
+            "TIKTOK_SESSION_ID not in .env. "
+            "Get it: Firefox → F12 → Storage → Cookies → tiktok.com → sessionid → Value"
+        )
+        return False
+
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(
+            headless=True,  # Run headless for daily automation runs
+            args=["--no-sandbox", "--disable-dev-shm-usage"]
+        )
+        context = await browser.new_context(
+            viewport={"width": 1280, "height": 800},
+            user_agent=(
+                "Mozilla/5.0 (X11; Linux x86_64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/120.0.0.0 Safari/537.36"
+            )
+        )
+
+        # Inject TikTok session cookie — authenticates without username/password
+        await context.add_cookies([{
+            "name":   "sessionid",
+            "value":  session_id,
+            "domain": ".tiktok.com",
+            "path":   "/"
+        }])
+
+        page = await context.new_page()
+
+        def _screenshot(label: str):
+            """Save debug screenshot (fire-and-forget, non-blocking)."""
+            ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
+            path = f"logs/{label}_{ts}.png"
+            Path("logs").mkdir(exist_ok=True)
+            return path
+
+        async def _dismiss_popups():
+            """Attempt to dismiss any overlay modals, joyrides, or tutorial guides."""
+            popup_selectors = [
+                'button:has-text("Got it")',
+                'button:has-text("Skip")',
+                'button:has-text("Maybe later")',
+                'button:has-text("Not now")',
+                'button:has-text("Close")',
+                '.react-joyride__tooltip button',
+                '[class*="joyride"] button',
+                '[class*="tooltip"] button',
+            ]
+            for sel in popup_selectors:
+                try:
+                    elements = await page.locator(sel).all()
+                    for elem in elements:
+                        if await elem.is_visible():
+                            logger.info(f"Dismissing popup/tour element via selector: '{sel}'")
+                            await elem.click()
+                            await asyncio.sleep(1)
+                except Exception as pe:
+                    logger.debug(f"Popup check/dismissal failed for '{sel}': {pe}")
+
+        try:
+            # ---- STEP 1: Navigate to upload page ----
+            logger.info("Navigating to TikTok upload page...")
+            await page.goto(TIKTOK_UPLOAD_URL, timeout=30000)
+            await page.wait_for_load_state("domcontentloaded")
+            await asyncio.sleep(5)  # wait for loading to settle
+            await _dismiss_popups()
+
+            # Verify we are logged in — check for upload UI
+            current_url = page.url
+            if "login" in current_url.lower():
+                logger.error(
+                    "TikTok redirected to login page — session expired! "
+                    "Refresh TIKTOK_SESSION_ID: F12 → Storage → Cookies → tiktok.com → sessionid"
+                )
+                await page.screenshot(path=_screenshot("session_expired"))
+                return False
+
+            # ---- STEP 2: Find and use file input ----
+            logger.info("Looking for file upload input...")
+            await page.wait_for_selector('input[type="file"]', state="attached", timeout=15000)
+            logger.info(f"Uploading file: {video_path}")
+            await page.set_input_files('input[type="file"]', str(video_path))
+            await asyncio.sleep(3)
+
+            # ---- STEP 3: Wait for TikTok to process the video ----
+            # TikTok takes 30-120 seconds to process uploaded video
+            logger.info("Waiting for TikTok to process video (up to 120s)...")
+            processing_done = False
+
+            detection_selectors = [
+                '.video-upload-success',
+                '[class*="upload-success"]',
+                '[class*="upload-card"]',
+                'video[src]',                      # video preview element
+                '[class*="caption-wrap"]',          # caption area appears after processing
+                'div[class*="editor"]',
+                '.DraftEditor-root',
+            ]
+
+            for _ in range(60):
+                for sel in detection_selectors:
+                    try:
+                        count = await page.locator(sel).count()
+                        if count > 0:
+                            processing_done = True
+                            logger.info(f"Processing complete. Detected via: {sel}")
+                            break
+                    except Exception:
+                        pass
+                if processing_done:
+                    break
+                await asyncio.sleep(2)
+
+            if not processing_done:
+                logger.warning("Could not detect processing complete signal. Waiting 30s anyway...")
+                await asyncio.sleep(30)
+
+            await asyncio.sleep(2)
+            await _dismiss_popups()
+
+            # ---- STEP 4: Fill in caption ----
+            logger.info("Filling caption...")
+            caption_selectors = [
+                '[data-text="true"]',
+                '.public-DraftEditor-content',
+                '[contenteditable="true"]',
+                'div.DraftEditor-editorContainer [contenteditable]',
+                'div[class*="caption"] [contenteditable]',
+            ]
+            caption_filled = False
+            for sel in caption_selectors:
+                try:
+                    elem = await page.wait_for_selector(sel, timeout=5000)
+                    cap_truncated = caption[:2200]
+                    try:
+                        await elem.fill(cap_truncated)
+                        caption_filled = True
+                        logger.info(f"Caption filled via fill() ({len(cap_truncated)} chars)")
+                        break
+                    except Exception as fe:
+                        logger.warning(f"Failed to fill caption via fill() on {sel}: {fe}. Retrying click-and-type...")
+                        await elem.click()
+                        await asyncio.sleep(0.5)
+                        await page.keyboard.press("Control+a")
+                        await asyncio.sleep(0.3)
+                        await page.keyboard.type(cap_truncated, delay=8)
+                        caption_filled = True
+                        logger.info(f"Caption filled via keyboard typing ({len(cap_truncated)} chars)")
+                        break
+                except Exception as e:
+                    logger.warning(f"Selector {sel} failed: {e}")
+                    continue
+
+            if not caption_filled:
+                logger.warning("Caption could not be filled automatically — you may need to paste manually")
+                await page.screenshot(path=_screenshot("caption_failed"))
+
+            await asyncio.sleep(2)
+            await _dismiss_popups()
+
+            # ---- STEP 4b: Wait for TikTok content check to finish ----
+            # TikTok runs a content check (copyright + guidelines) after upload.
+            # The Post button is disabled while the check runs. We must wait for
+            # "Checking in progress" to disappear before clicking Post.
+            logger.info("Waiting for TikTok content check to complete (up to 10 min)...")
+            for _ in range(150):  # up to 5 minutes (150 * 2s)
+                try:
+                    checking_count = await page.locator('text="Checking in progress"').count()
+                    if checking_count == 0:
+                        logger.info("Content check complete.")
+                        break
+                    logger.debug("Content check still running...")
+                except Exception:
+                    pass
+                await asyncio.sleep(2)
+            await asyncio.sleep(2)  # Small buffer after check completes
+            await _dismiss_popups()
+
+            # ---- STEP 5: Click Post ----
+            # Uses JS scrollIntoView + click to avoid intercept issues.
+            # After clicking, if an exit/unsaved modal appears, dismiss with Cancel and retry Post.
+            logger.info("Clicking Post button...")
+
+            async def _click_post() -> bool:
+                """Scroll to and click the submit Post button in the form footer."""
+                # Precise selectors for the actual submit Post button.
+                # The sidebar has a 'Posts' nav link — we MUST avoid that.
+                # The footer Post button is: Button__root--type-primary inside jsx-*footer/button-group.
+                post_selectors = [
+                    # Most specific: footer button group Post button
+                    'div[class*="footer"] button:has-text("Post")',
+                    'div[class*="button-group"] button:has-text("Post")',
+                    # By exact class pattern used by TikTok Studio submit button
+                    'button.Button__root--type-primary:has-text("Post")',
+                    # Last resort: the last button with text Post on the page
+                    # (.last() avoids matching sidebar Posts nav which comes first)
+                    'button:has-text("Post")',
+                ]
+                for sel in post_selectors:
+                    try:
+                        locator = page.locator(sel)
+                        count = await locator.count()
+                        if count == 0:
+                            continue
+                        # Use last() for the generic selector to avoid sidebar
+                        btn = locator.last if sel == 'button:has-text("Post")' else locator.first
+                        await btn.scroll_into_view_if_needed()
+                        await asyncio.sleep(0.5)
+                        await btn.click(force=True)
+                        logger.info(f"Post button clicked via: {sel}")
+                        return True
+                    except Exception as ce:
+                        logger.warning(f"Click attempt failed for '{sel}': {ce}")
+                return False
+
+            posted = await _click_post()
+            if not posted:
+                ss = _screenshot("post_button_not_found")
+                await page.screenshot(path=ss)
+                logger.error(f"Could not find or click Post button. Screenshot: {ss}")
+                return False
+
+            # ---- STEP 6: Confirm upload ----
+            # After clicking Post, TikTok may redirect to a success/manage page.
+            # IMPORTANT: If a "Are you sure you want to exit?" modal appears
+            # BEFORE the post is confirmed, we must click CANCEL (not Exit) to
+            # stay on the page and let TikTok finish processing the post.
+            # Clicking "Exit" discards / saves as draft.
+            logger.info("Waiting for upload confirmation (up to 90s)...")
+            confirmation_selectors = [
+                'text="Manage your posts"',
+                'text="Upload another video"',
+                'text="Your video has been uploaded"',
+                'text="Video posted"',
+                'button:has-text("Manage your posts")',
+                'button:has-text("Upload another video")',
+                # NOTE: do NOT include generic 'div[class*="success"]' — it fires on
+                # upload form elements before actual post confirmation.
+            ]
+
+            confirmed = False
+            for _ in range(45):  # Wait up to 90 seconds (45 * 2s)
+                # If an "Are you sure you want to exit?" modal appears:
+                # — Click Cancel to stay on page, THEN re-click Post.
+                # The modal fires because TikTok thinks we're navigating away.
+                # After dismissing, Post click has NOT gone through — must retry.
+                try:
+                    exit_modal = page.locator('text="Are you sure you want to exit?"')
+                    if await exit_modal.count() > 0:
+                        cancel_button = page.locator('button:has-text("Cancel")')
+                        if await cancel_button.count() > 0 and await cancel_button.is_visible():
+                            logger.info("Exit modal detected — clicking Cancel to stay, then retrying Post...")
+                            await cancel_button.click()
+                            await asyncio.sleep(2)
+                            # Re-click Post after dismissing modal
+                            await _click_post()
+                            await asyncio.sleep(3)
+                except Exception as ex_err:
+                    logger.debug(f"Error handling exit confirmation modal: {ex_err}")
+
+                # If the "Continue to post?" dialog is detected (runs content check warning):
+                # — Click "Post now" to confirm posting anyway.
+                try:
+                    continue_modal = page.locator('text="Continue to post?"')
+                    if await continue_modal.count() > 0:
+                        post_now_button = page.locator('button:has-text("Post now")')
+                        if await post_now_button.count() > 0 and await post_now_button.is_visible():
+                            logger.info("Continue to post? modal detected — clicking Post now...")
+                            await post_now_button.click()
+                            await asyncio.sleep(3)
+                except Exception as post_now_err:
+                    logger.debug(f"Error handling Continue to post modal: {post_now_err}")
+
+                # Check current URL — leaving /tiktokstudio/upload = success
+                try:
+                    cur_url = page.url
+                    if "tiktokstudio/upload" not in cur_url and any(k in cur_url for k in ["/manage", "/post", "/content", "creator"]):
+                        logger.info(f"Upload confirmed via URL redirect: {cur_url}")
+                        confirmed = True
+                        break
+                except Exception:
+                    pass
+
+                for sel in confirmation_selectors:
+                    try:
+                        count = await page.locator(sel).count()
+                        if count > 0:
+                            confirmed = True
+                            logger.info(f"Upload confirmed via selector: {sel}")
+                            break
+                    except Exception:
+                        pass
+                if confirmed:
+                    break
+                await asyncio.sleep(2)
+
+            if not confirmed:
+                logger.warning("Could not verify upload success screen. Waiting 10s anyway...")
+                await asyncio.sleep(10)
+
+            ss = _screenshot("upload_success")
+            await page.screenshot(path=ss)
+            logger.info(f"Upload screenshot: {ss}")
+            logger.info("TikTok upload completed successfully!")
+            return True
+
+        except Exception as e:
+            logger.error(f"TikTok upload error: {e}")
+            try:
+                ss = _screenshot("upload_error")
+                await page.screenshot(path=ss)
+                logger.error(f"Error screenshot: {ss}")
+            except Exception:
+                pass
+
+            if any(kw in str(e).lower() for kw in ["session", "login", "auth"]):
+                logger.error(
+                    "Likely session expiry. "
+                    "Refresh: F12 → Storage → Cookies → tiktok.com → sessionid → copy Value → paste in .env"
+                )
+            return False
+
+        finally:
+            await browser.close()

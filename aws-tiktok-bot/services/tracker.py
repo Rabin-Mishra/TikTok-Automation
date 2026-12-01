@@ -1,0 +1,151 @@
+# OWNER METADATA
+OWNER_NAME    = "Rabin Mishra"
+TIKTOK_HANDLE = "@......rabinnnn"
+GITHUB        = "https://github.com/Rabin-Mishra"
+PORTFOLIO     = "https://rabinmishra.com.np/"
+LINKEDIN      = "https://www.linkedin.com/in/rabin-mishra-3782ba214/"
+
+"""
+Progress Tracker — JSON state manager for the 365-day series.
+Uses atomic writes and file locking to prevent corruption on repeated runs.
+"""
+
+import json, fcntl, logging
+from pathlib import Path
+from datetime import datetime, timedelta
+
+logger = logging.getLogger(__name__)
+PROGRESS_FILE = Path("logs/progress.json")
+
+
+def _read_progress() -> dict:
+    """Read progress.json with shared file lock (safe for reads)."""
+    with open(PROGRESS_FILE, "r") as f:
+        fcntl.flock(f, fcntl.LOCK_SH)
+        data = json.load(f)
+        fcntl.flock(f, fcntl.LOCK_UN)
+    return data
+
+
+def _write_progress(data: dict) -> None:
+    """
+    Atomically write progress.json.
+    Writes to .tmp file first, then renames — prevents corruption on crash.
+    """
+    tmp = PROGRESS_FILE.with_suffix(".tmp")
+    with open(tmp, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        json.dump(data, f, indent=2)
+        f.flush()
+        fcntl.flock(f, fcntl.LOCK_UN)
+    tmp.rename(PROGRESS_FILE)
+
+
+def initialize_tracker() -> None:
+    """
+    Initialize progress.json with all services from aws_services_list.
+    Safe to call multiple times — skips if already initialized with data.
+    """
+    from services.aws_services_list import AWS_SERVICES
+    PROGRESS_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+    if PROGRESS_FILE.exists():
+        try:
+            existing = _read_progress()
+            if existing.get("total_services", 0) > 0:
+                logger.info(f"Tracker already initialized. Day {existing.get('current_day',1)}/365")
+                return
+        except Exception:
+            pass
+
+    data = {
+        "total_services": len(AWS_SERVICES),
+        "completed": [],
+        "failed": [],
+        "current_day": 1,
+        "last_run": None,
+        "stats": {
+            "total_videos_created": 0,
+            "total_uploaded": 0,
+            "streak": 0
+        }
+    }
+    _write_progress(data)
+    logger.info(f"Tracker initialized with {len(AWS_SERVICES)} services")
+
+
+def get_next_service() -> dict | None:
+    """
+    Return the next AWS service not yet in the completed list.
+    Returns None if all 365 are done.
+    """
+    from services.aws_services_list import AWS_SERVICES
+    data = _read_progress()
+    completed_names = {c["name"] for c in data["completed"]}
+    for service in AWS_SERVICES:
+        if service["name"] not in completed_names:
+            return service
+    logger.info("All 365 AWS services covered!")
+    return None
+
+
+def mark_completed(service_name: str, video_path: str) -> None:
+    """
+    Mark a service as successfully processed.
+    Increments current_day and updates streak.
+    """
+    data = _read_progress()
+    data["completed"].append({
+        "name": service_name,
+        "video_path": video_path,
+        "completed_at": datetime.now().isoformat()
+    })
+    data["current_day"] = len(data["completed"]) + 1
+    data["last_run"] = datetime.now().isoformat()
+    data["stats"]["total_videos_created"] += 1
+    data["stats"]["streak"] += 1
+    _write_progress(data)
+    logger.info(f"Marked complete: {service_name} | Day {data['current_day']-1}/365")
+
+
+def mark_failed(service_name: str, error: str) -> None:
+    """
+    Mark a service as failed. Day does NOT increment — retries next run.
+    Resets streak to 0.
+    """
+    data = _read_progress()
+    data["failed"].append({
+        "name": service_name,
+        "error": error[:500],
+        "failed_at": datetime.now().isoformat()
+    })
+    data["stats"]["streak"] = 0
+    _write_progress(data)
+    logger.error(f"Marked failed: {service_name}")
+
+
+def get_day_number() -> int:
+    """Return current day number (1-365)."""
+    return _read_progress().get("current_day", 1)
+
+
+def get_stats() -> dict:
+    """Return human-readable progress statistics."""
+    data = _read_progress()
+    done = len(data["completed"])
+    total = data["total_services"]
+    remaining = total - done
+    pct = round((done / total * 100), 1) if total > 0 else 0.0
+    est_finish = (
+        (datetime.now() + timedelta(days=remaining)).strftime("%Y-%m-%d")
+        if done > 0 else "unknown"
+    )
+    return {
+        "done": done,
+        "remaining": remaining,
+        "total": total,
+        "completion_percentage": pct,
+        "streak": data["stats"]["streak"],
+        "estimated_finish_date": est_finish,
+        "last_run": data.get("last_run", "never")
+    }
