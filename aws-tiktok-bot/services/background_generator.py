@@ -104,7 +104,7 @@ def generate_background(service: dict, output_path: str) -> str:
         cat_text   = service.get("category", "AWS").upper()
         bb         = draw.textbbox((0, 0), cat_text, font=badge_font)
         bw, bh     = bb[2] - bb[0] + 30, bb[3] - bb[1] + 16
-        bx, by     = W - SAFE_RIGHT - bw, 60   # stay out of the right-most 120 px
+        bx, by     = W - SAFE_RIGHT - 1 - bw, 60   # right edge (inclusive) at x=959
         draw.rounded_rectangle([(bx, by), (bx + bw, by + bh)], radius=10, fill=colors["accent"])
         draw.text((bx + 15, by + 8), cat_text, font=badge_font, fill=(0, 0, 0))
     except Exception:
