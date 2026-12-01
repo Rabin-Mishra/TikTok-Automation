@@ -137,7 +137,7 @@ def mark_completed(service_name: str, video_path: str, uploaded: bool = False,
         "name": service_name,
         "video_path": video_path,
         "caption_path": caption_path,
-        "day": len(data["completed"]) + 1,
+        "day": len(data["completed"]) + 1 + data.get("day_offset", 0),
         "date": today,
         "uploaded": bool(uploaded),
         "completed_at": datetime.now().isoformat()
@@ -153,7 +153,7 @@ def mark_completed(service_name: str, video_path: str, uploaded: bool = False,
         _bump_streak(data["stats"], today)
     _write_progress(data)
     logger.info(
-        f"Marked complete: {service_name} | Day {data['current_day']-1}/{SERIES_LENGTH} | "
+        f"Marked complete: {service_name} | Day {entry['day']}/{SERIES_LENGTH} | "
         f"uploaded={bool(uploaded)}"
     )
 
@@ -175,8 +175,14 @@ def mark_failed(service_name: str, error: str) -> None:
 
 
 def get_day_number() -> int:
-    """Return current day number (1..SERIES_LENGTH)."""
-    return _read_progress().get("current_day", 1)
+    """
+    Day number shown in the video and caption for the next service.
+    current_day plus an optional "day_offset" in progress.json, which keeps the
+    public numbering going up after entries were removed by hand (a new series
+    after a restart starts without an offset).
+    """
+    data = _read_progress()
+    return data.get("current_day", 1) + data.get("day_offset", 0)
 
 
 def get_stats() -> dict:

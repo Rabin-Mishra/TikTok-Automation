@@ -70,3 +70,13 @@ def test_stats(progress_file):
     assert stats["done"] == 1
     assert stats["remaining"] == config.SERIES_LENGTH - 1
     assert stats["total"] == config.SERIES_LENGTH
+
+
+def test_day_offset_keeps_public_numbering_increasing(progress_file):
+    data = json.loads(progress_file.read_text())
+    data["day_offset"] = 2
+    progress_file.write_text(json.dumps(data))
+    assert tracker.get_day_number() == 3
+    tracker.mark_completed("EC2", "a.mp4")
+    assert tracker.get_day_number() == 4
+    assert json.loads(progress_file.read_text())["completed"][-1]["day"] == 3
