@@ -5,7 +5,9 @@ Uses atomic writes and file locking to prevent corruption on repeated runs.
 When every service is done, the progress file is archived and the series restarts.
 """
 
-import json, fcntl, logging
+import json
+import fcntl
+import logging
 from pathlib import Path
 from datetime import datetime, timedelta
 

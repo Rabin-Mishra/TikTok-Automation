@@ -10,15 +10,30 @@ Run modes:
 Creator: Rabin Mishra | rabinmishra.com.np | github.com/Rabin-Mishra
 """
 
-import os, sys, logging, asyncio, argparse
+import os
+import sys
+import logging
+import asyncio
+import argparse
 from datetime import datetime
 from pathlib import Path
 from logging.handlers import RotatingFileHandler
 
-import schedule, time
+import time
+
+import schedule
 from dotenv import load_dotenv
 
 from config import OWNER_NAME, TIKTOK_HANDLE, PORTFOLIO_SHORT, SERIES_LENGTH
+from services import (
+    tracker,
+    script_generator,
+    voiceover,
+    subtitle_generator,
+    background_generator,
+    video_composer,
+    uploader,
+)
 
 load_dotenv()
 
@@ -31,16 +46,6 @@ _console.setFormatter(logging.Formatter("[%(levelname)s] %(message)s"))
 logging.basicConfig(level=logging.INFO, handlers=[_handler, _console])
 logger = logging.getLogger("main")
 
-# ---- Import all pipeline modules ----
-from services import (
-    tracker,
-    script_generator,
-    voiceover,
-    subtitle_generator,
-    background_generator,
-    video_composer,
-    uploader,
-)
 
 
 def run_daily_pipeline() -> bool:
@@ -145,7 +150,7 @@ def run_daily_pipeline() -> bool:
         tracker.mark_failed(service_name, str(e))
         print(f"\n❌ Pipeline failed for {service_name}.")
         print(f"   Error: {e}")
-        print(f"   Full details: logs/pipeline.log\n")
+        print("   Full details: logs/pipeline.log\n")
         return False
 
 

@@ -9,7 +9,10 @@ Builds 1080x1920 TikTok-compatible MP4 with:
   - Optional background music at 10% volume
 """
 
-import subprocess, logging, json, requests
+import subprocess
+import logging
+import json
+import requests
 from pathlib import Path
 
 from PIL import ImageFont
@@ -209,7 +212,7 @@ def compose_video(
     if has_logo:
         logo_idx = 3 if has_music else 2
         f.append(f"[{logo_idx}:v]scale=140:140[logo_scaled]")
-        f.append(f"[logo_scaled]fade=in:st=0.5:d=1.0:alpha=1[logo_faded]")
+        f.append("[logo_scaled]fade=in:st=0.5:d=1.0:alpha=1[logo_faded]")
 
     # 3. AWS label — top left, AWS orange, small
     f.append(
@@ -223,7 +226,7 @@ def compose_video(
 
     # 4. Overlay logo on background (if present)
     if has_logo:
-        f.append(f"[v1][logo_faded]overlay=x=(W-140)/2:y=60[v_logo]")
+        f.append("[v1][logo_faded]overlay=x=(W-140)/2:y=60[v_logo]")
         logo_out = "v_logo"
     else:
         logo_out = "v1"

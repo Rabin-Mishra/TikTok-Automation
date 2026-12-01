@@ -8,7 +8,9 @@ On any failure: screenshot is saved to logs/ and function returns False graceful
 Caller (main.py) always falls back to manual upload instructions if this returns False.
 """
 
-import os, asyncio, logging
+import os
+import asyncio
+import logging
 from pathlib import Path
 from datetime import datetime
 from dotenv import load_dotenv
@@ -81,10 +83,10 @@ def save_locally(video_path: str, caption: str, service_name: str) -> dict:
     print("\n" + "=" * 60)
     print("📱 MANUAL UPLOAD INSTRUCTIONS")
     print(f"   1. Open: {TIKTOK_PROFILE}")
-    print(f"   2. Click Upload")
+    print("   2. Click Upload")
     print(f"   3. Select file: {video_path}")
     print(f"   4. Paste caption from: {caption_path}")
-    print(f"   5. Click Post")
+    print("   5. Click Post")
     print("=" * 60 + "\n")
 
     return {"video": video_path, "caption_file": caption_path, "status": "ready_for_manual_upload"}

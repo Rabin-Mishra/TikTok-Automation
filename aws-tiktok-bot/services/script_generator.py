@@ -5,7 +5,10 @@ Handles quota errors with 60s retry and JSON parse errors with fix prompt.
 """
 
 from google import genai
-import os, json, logging, time
+import os
+import json
+import logging
+import time
 from dotenv import load_dotenv
 
 from config import OWNER_NAME, PORTFOLIO_SHORT, LINKEDIN_SHORT, GITHUB_SHORT, SERIES_LENGTH
