@@ -241,7 +241,7 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
             # TikTok runs a content check (copyright + guidelines) after upload.
             # The Post button is disabled while the check runs. We must wait for
             # "Checking in progress" to disappear before clicking Post.
-            logger.info("Waiting for TikTok content check to complete (up to 10 min)...")
+            logger.info("Waiting for TikTok content check to complete (up to 5 min)...")
             for _ in range(150):  # up to 5 minutes (150 * 2s)
                 try:
                     checking_count = await page.locator('text="Checking in progress"').count()
@@ -373,15 +373,20 @@ async def upload_to_tiktok(video_path: str, caption: str) -> bool:
                     break
                 await asyncio.sleep(2)
 
-            if not confirmed:
-                logger.warning("Could not verify upload success screen. Waiting 10s anyway...")
-                await asyncio.sleep(10)
-
-            ss = _screenshot("upload_success")
-            await page.screenshot(path=ss)
-            logger.info(f"Upload screenshot: {ss}")
-            logger.info("TikTok upload completed successfully!")
-            return True
+            if confirmed:
+                ss = _screenshot("upload_success")
+                await page.screenshot(path=ss)
+                logger.info(f"Upload screenshot: {ss}")
+                logger.info("TikTok upload confirmed.")
+            else:
+                # No confirmation text and no redirect: the post may be stuck
+                # behind a dialog or saved as a draft. Do not report success.
+                ss = _screenshot("upload_unconfirmed")
+                await page.screenshot(path=ss)
+                logger.warning(
+                    f"Could not confirm that TikTok published the video. Screenshot: {ss}"
+                )
+            return confirmed
 
         except Exception as e:
             logger.error(f"TikTok upload error: {e}")
