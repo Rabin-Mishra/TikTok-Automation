@@ -150,7 +150,7 @@ def mark_completed(service_name: str, video_path: str, uploaded: bool = False,
     data["stats"]["total_videos_created"] += 1
     if uploaded:
         data["stats"]["total_uploaded"] += 1
-    data["stats"]["streak"] += 1
+        _bump_streak(data["stats"], today)
     _write_progress(data)
     logger.info(
         f"Marked complete: {service_name} | Day {data['current_day']-1}/{SERIES_LENGTH} | "
@@ -161,7 +161,8 @@ def mark_completed(service_name: str, video_path: str, uploaded: bool = False,
 def mark_failed(service_name: str, error: str) -> None:
     """
     Mark a service as failed. Day does NOT increment — retries next run.
-    Resets streak to 0.
+    The streak is not touched here: it counts published days, and a later
+    attempt the same day can still publish.
     """
     data = _read_progress()
     data["failed"].append({
@@ -169,7 +170,6 @@ def mark_failed(service_name: str, error: str) -> None:
         "error": error[:500],
         "failed_at": datetime.now().isoformat()
     })
-    data["stats"]["streak"] = 0
     _write_progress(data)
     logger.error(f"Marked failed: {service_name}")
 
@@ -195,10 +195,39 @@ def get_stats() -> dict:
         "remaining": remaining,
         "total": total,
         "completion_percentage": pct,
-        "streak": data["stats"]["streak"],
+        "streak": effective_streak(data["stats"]),
         "estimated_finish_date": est_finish,
         "last_run": data.get("last_run", "never")
     }
+
+
+def _day_before(iso_date: str) -> str:
+    return (datetime.fromisoformat(iso_date).date() - timedelta(days=1)).isoformat()
+
+
+def _bump_streak(stats: dict, upload_date: str) -> None:
+    """
+    Streak = consecutive local days with a confirmed upload. Called on each
+    confirmed upload: +1 if the previous one was yesterday, unchanged if it was
+    already today, otherwise it starts again at 1.
+    """
+    last = stats.get("last_upload_date")
+    if last == upload_date:
+        stats["streak"] = max(stats.get("streak", 0), 1)
+    elif last == _day_before(upload_date):
+        stats["streak"] = stats.get("streak", 0) + 1
+    else:
+        stats["streak"] = 1
+    stats["last_upload_date"] = upload_date
+
+
+def effective_streak(stats: dict, today: str | None = None) -> int:
+    """The stored streak, or 0 if a whole day has passed without a confirmed upload."""
+    today = today or local_today()
+    last = stats.get("last_upload_date")
+    if last in (today, _day_before(today)):
+        return stats.get("streak", 0)
+    return 0
 
 
 def default_caption_path(video_path: str) -> str:
@@ -244,6 +273,7 @@ def record_upload(service_name: str, status: str) -> None:
         entry["uploaded"] = True
         entry["uploaded_on"] = local_today()
         data["stats"]["total_uploaded"] += 1
+        _bump_streak(data["stats"], entry["uploaded_on"])
     data["last_run"] = datetime.now().isoformat()
     _write_progress(data)
     logger.info(f"Upload recorded: {service_name} | status={status}")

@@ -58,8 +58,10 @@ logger = logging.getLogger("main")
 
 LOCK_FILE = Path("logs/run.lock")
 
-EXIT_OK = 0          # published, or nothing to do
-EXIT_ERROR = 1       # pipeline error (or another run holds the lock)
+# Exit codes (the systemd unit treats anything but 0 as a failed run)
+EXIT_OK = 0              # published, or already posted today
+EXIT_ERROR = 1           # pipeline error (or another run holds the lock)
+EXIT_NOT_PUBLISHED = 2   # video created but the upload failed / was not confirmed
 
 
 class RunLockedError(RuntimeError):
@@ -100,7 +102,10 @@ def _print_result(day, service_label, video_path, caption_path, status, duration
     stats = tracker.get_stats()
     published = status == uploader.UPLOAD_PUBLISHED
     print("\n" + "=" * 60)
-    print(f"{'✅' if published else '⚠️ '}  DAY {day}/{SERIES_LENGTH} — upload status: {status}")
+    if published:
+        print(f"✅  PUBLISHED — DAY {day}/{SERIES_LENGTH}")
+    else:
+        print(f"⚠️  CREATED, NOT PUBLISHED — DAY {day}/{SERIES_LENGTH} (upload: {status})")
     print(f"📦  Service:   {service_label}")
     print(f"🎬  Video:     {video_path}")
     if duration is not None:
@@ -119,7 +124,7 @@ def _finish_upload(entry_name: str, day, label: str, video_path: str, caption: s
         logger.warning(f"Not published (status={status}) — showing manual upload instructions...")
         uploader.save_locally(video_path, caption, entry_name, caption_path=caption_path)
     _print_result(day, label, video_path, caption_path, status, duration)
-    return EXIT_OK
+    return EXIT_OK if status == uploader.UPLOAD_PUBLISHED else EXIT_NOT_PUBLISHED
 
 
 def run_full_pipeline() -> int:
@@ -207,7 +212,7 @@ def retry_pending_upload(entry: dict, force: bool = False) -> int:
             f"{name}: the last attempt clicked Post but was not confirmed. Check TikTok; if it is "
             "live run `python main.py --mark-published`, otherwise `python main.py --once --force`."
         )
-        return EXIT_OK
+        return EXIT_NOT_PUBLISHED
 
     logger.info(f"Retrying only the upload of {name} (created {entry.get('date', '?')}); no API calls")
     caption = Path(caption_path).read_text(encoding="utf-8")
