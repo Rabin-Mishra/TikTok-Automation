@@ -24,6 +24,10 @@ C_GRAY     = "CCCCCC"
 C_BLUE     = "88CCFF"   # portfolio link
 C_DIM      = "AAAAAA"   # github/linkedin
 
+# Bullet for the category label and key points. Liberation Sans has U+2022 (•)
+# but not U+25B8 (▸), which rendered as an empty box.
+BULLET = "\u2022"
+
 
 class VideoCompositionError(Exception):
     """Raised when FFmpeg fails or output file is invalid."""
@@ -189,7 +193,7 @@ def compose_video(
     f.append(
         f"[v3]drawtext="
         f"fontfile='{FONT_BOLD}':"
-        f"text='▸ {svc_cat}':"
+        f"text='{BULLET} {svc_cat}':"
         f"fontsize=28:"
         f"fontcolor={C_ORANGE}:"
         f"x=54:y=420[v4]"
@@ -210,7 +214,7 @@ def compose_video(
 
     for i, (kp_text, t_start) in enumerate(zip(kp_raw[:4], kp_starts)):
         # Wrap text nicely for mobile screen limits
-        wrapped_lines = textwrap.wrap(kp_text, width=42, initial_indent="▸ ", subsequent_indent="  ")
+        wrapped_lines = textwrap.wrap(kp_text, width=42, initial_indent=f"{BULLET} ", subsequent_indent="  ")
         wrapped_text = "\n".join(wrapped_lines)
         escaped_text = _ffmpeg_escape(wrapped_text)
         
